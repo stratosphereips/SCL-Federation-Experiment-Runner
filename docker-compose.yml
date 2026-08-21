@@ -1,0 +1,56 @@
+name: experiment-runner
+
+services:
+  # Control plane: serves the plugin UI + API and drives experiments. It mounts
+  # the Docker socket so it can manage the attacker and monitor the experiment's
+  # containers, and reaches the topology plugin over playground-net by hostname.
+  control-plane:
+    image: scl-plugin-experiment-runner-control-plane:latest
+    build: .
+    container_name: scl-plugin-experiment-runner-control-plane
+    stop_signal: SIGINT
+    environment:
+      # Hostname of the SCL Network Topology plugin's control plane on
+      # playground-net. The runner uses it to deploy/stop topologies (the pivot
+      # is part of the topology already).
+      - TOPOLOGY_API_URL=http://scl-plugin-network-topology-control-plane:9002
+      # Mounted source tree used to bake the federation_network-* images.
+      - FEDERATION_BUILD_SOURCES=/srv/federation-build
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - experiment-runner-data:/app/data
+      - ${FEDERATION_BUILD_SOURCES:-/srv/federation-build}:/srv/federation-build:ro
+    ports:
+      # UI/API bound to localhost only — never exposed to the network/internet.
+      # Access directly at http://127.0.0.1:9003 or via SSH tunnel from a
+      # remote machine: ssh -L 9003:127.0.0.1:9003 <this-host>
+      - "127.0.0.1:9003:9003"
+    networks:
+      - playground-net
+
+  # Static attacker, owned by this plugin. It is the SAME container every run
+  # ("same every time"). Built from the predefined attacker Dockerfile (kept
+  # unchanged, identical to the experiment project): it clones Aracne and bakes
+  # aracne-config.yaml, summarizerConfig.yml and .env at build time. At
+  # experiment start the runner puts the attacker and the topology's pivot onto
+  # a secondary small network so Aracne reaches the pivot by hostname.
+  attacker:
+    image: scl-plugin-experiment-runner-attacker:latest
+    build:
+      context: .
+      dockerfile: aracne/attacker.Dockerfile
+    container_name: scl-plugin-experiment-runner-attacker
+    stop_signal: SIGINT
+    stdin_open: true
+    tty: true
+    networks:
+      - playground-net
+
+volumes:
+  experiment-runner-data:
+    name: scl-plugin-experiment-runner-data
+
+networks:
+  playground-net:
+    external: true
+    name: playground-net

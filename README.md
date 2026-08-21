@@ -1,0 +1,123 @@
+# Experiment Runner — SCL plugin
+
+Runs SLIPS federation experiments on top of the SCL **Network Topology** plugin.
+It takes a **baked topology** (which already includes the connection pivot) and
+drives it through baseline → attack → monitor phases, baking docker images,
+attaching this plugin's **static attacker**, collecting logs, and exposing
+realtime metrics in the SCL dashboard.
+
+It is a plain SCL plugin and follows the [plugin contract][plugins-doc]
+(`metadata.json`, `docker-compose.yml`, `scl-plugin-<id>-<name>` naming, graceful
+SIGINT shutdown, iframe-proxied UI with relative paths).
+
+[plugins-doc]: https://github.com/stratosphereips/stratocyberlab/blob/main/docs/plugins.md
+
+## What it does
+
+- **`env`** = one experiment: a saved topology (from the topology plugin) + an
+  experiment definition (baseline / attack / monitor minutes, Aracne flags).
+- Deploys the topology **via the topology plugin's HTTP API** (the pivot is part
+  of the topology already — the runner does not create it).
+- Owns a **static attacker** (`scl-plugin-experiment-runner-attacker`), **the
+  same container every run**, built from the **predefined attacker Dockerfile**
+  (kept unchanged, identical to the experiment project): it clones Aracne and
+  bakes `aracne-config.yaml`, `summarizerConfig.yml` and `.env` at build time.
+- Connects the attacker and the topology's pivot onto a **secondary small
+  network** (`scl-plugin-experiment-runner-attack-net`), so Aracne reaches the
+  pivot by hostname; the pivot stays on the topology's own network for services.
+- Watches the run: **detects an experiment in progress**, streams **metrics**
+  (JSON polling over `docker stats`), and tails the **Aracne / pivot log**.
+- Persists all `env`s so **old experiments can be selected and inspected** later.
+
+## Files
+
+| File | Purpose |
+|------|---------|
+| `metadata.json` | Plugin metadata (`id: experiment-runner`, `ui_url` :9003) |
+| `docker-compose.yml` | control plane + the static attacker container |
+| `Dockerfile` | builds the control plane |
+| `app.py` | HTTP API + env model + run lifecycle + metrics/logs |
+| `aracne/` | the predefined attacker (Dockerfile kept unchanged + baked configs) |
+
+## Install & start
+
+Clone into the `plugins/` directory of a StratoCyberLab checkout, then:
+
+```bash
+cd /path/to/stratocyberlab
+git clone <this-repo> plugins/experiment-runner
+docker compose up -d --build   # restarts SCL; dashboard rescans plugin metadata
+```
+
+Two services come up on `playground-net`:
+
+- `scl-plugin-experiment-runner-control-plane` (:9003, UI/API)
+- `scl-plugin-experiment-runner-attacker` (static attacker, idles)
+
+The control plane reaches the topology plugin at
+`http://scl-plugin-network-topology-control-plane:9002` (override with
+`TOPOLOGY_API_URL`). The dashboard proxies the plugin UI at path
+`/plugins/experiment-runner/`.
+
+### SSH tunnel for remote access
+
+The UI/API binds to `127.0.0.1:9003` only. From a laptop:
+
+```bash
+ssh -N -L 9003:127.0.0.1:9003 user@server
+# then open http://127.0.0.1:9003 on the laptop (or /plugins/experiment-runner/ via the dashboard)
+```
+
+## HTTP API
+
+Base URL (local): `http://127.0.0.1:9003`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/envs` | list experiments (incl. status / in-progress flag) |
+| `POST` | `/api/envs` | create an env from `topology_id` + `experiment_def` |
+| `GET` | `/api/envs/<id>` | env status (phase, elapsed, pivot, peers) |
+| `POST` | `/api/envs/<id>/start` | deploy topology, attach attacker, run phases |
+| `POST` | `/api/envs/<id>/stop` | stop + tear down |
+| `GET` | `/api/envs/<id>/metrics` | realtime metric snapshot (JSON polling) |
+| `GET` | `/api/envs/<id>/logs?container=<name>` | tail of a container's log |
+| `GET` | `/api/topologies` | list topologies from the topology plugin |
+
+Minimal headless run:
+
+```bash
+# create (bake config via topology plugin first)
+curl -s -X POST http://127.0.0.1:9003/api/envs -H 'Content-Type: application/json' \
+  -d '{"name":"run-1","topology_id":"<topology-id>",
+       "experiment_def":{"baseline_minutes":2,"attack_minutes":10,"monitor_minutes":5}}'
+# start it
+curl -s -X POST http://127.0.0.1:9003/api/envs/<env-id>/start
+# watch it (JSON polling)
+while true; do curl -s http://127.0.0.1:9003/api/envs/<env-id>/status; sleep 3; done
+# aracne / pivot log
+curl -s "http://127.0.0.1:9003/api/envs/<env-id>/logs?container=<pivot>"
+```
+
+## Configuration
+
+- `.env` → **baked into the attacker at build time** (the predefined Dockerfile
+  `COPY`s it to `/opt/aracne/.env`). Set `CESNET_API_KEY=...` here before
+  building the attacker. Start from `.env.example`.
+- `aracne/aracne-config.yaml` → the Aracne config (pivot-only SSH target
+  `connect`, baked to `/opt/aracne/config.yaml`).
+- `FEDERATION_BUILD_SOURCES` → mount point of the topology/runner source tree for
+  baking `federation_network-*` images (passed through to the topology plugin).
+- `TOPOLOGY_API_URL` → topology plugin control plane hostname.
+
+## Notes / roadmap
+
+- The run lifecycle (deploy → ready → baseline → attack → monitor → finished)
+  is implemented in `run_experiment()`. Stop currently marks the env stopped and
+  asks the topology plugin to tear down.
+- Aracne is started by exec'ing `aracne` through the predefined entrypoint
+  (`start_aracne`, gated behind `experiment_def.aracne`), which honors the baked
+  config and `ARACNE_DELAY`. Its log is read from
+  `/opt/aracne/logs/{aracne_output,context}.log` inside the attacker. Background
+  nmap/SSH attacks from the pivot are enabled and produce alerts.
+- Full result collection / visualization mirrors `design.md` of the topology
+  plugin and is the next milestone.
