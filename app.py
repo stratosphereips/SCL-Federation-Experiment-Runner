@@ -11,6 +11,7 @@ graceful SIGINT/SIGTERM shutdown, UI proxied through the dashboard iframe
 (relative paths only).
 """
 
+import hashlib
 import json
 import os
 import signal
@@ -31,6 +32,7 @@ TOPOLOGY_API = os.environ.get(
 )
 DATA_DIR = os.environ.get('DATA_DIR', '/app/data')
 ENVS_DIR = os.path.join(DATA_DIR, 'envs')
+RESULTS_DIR = os.path.join(DATA_DIR, 'results')
 
 ATTN_CONTAINER = 'scl-plugin-experiment-runner-attacker'
 ATTN_IMAGE = 'scl-plugin-experiment-runner-attacker:latest'
@@ -39,7 +41,7 @@ ATTN_IMAGE = 'scl-plugin-experiment-runner-attacker:latest'
 IGNORED_PREFIXES = ('scl-plugin-',)
 
 ACTIVE_LOCK = threading.Lock()
-# env_id -> threading.Thread currently driving a run.
+# env_id -> {'thread': threading.Thread, 'stop': threading.Event()} driving a run.
 ACTIVE = {}
 
 SERVER = None
@@ -51,6 +53,33 @@ INDEX_HTML = None
 # --------------------------------------------------------------------------- #
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def manifest_hash(topology_id, experiment_def):
+    # Stable, short run key: identical configs map to the same run across sweeps.
+    canonical = json.dumps({'topology_id': topology_id, 'experiment_def': experiment_def},
+                           sort_keys=True, separators=(',', ':'))
+    return hashlib.sha1(canonical.encode('utf8')).hexdigest()[:12]
+
+
+def normalize_experiment_def(exp):
+    """Validate/coerce the experiment definition with sane defaults."""
+    exp = dict(exp or {})
+    exp['baseline_minutes'] = max(0, int(exp.get('baseline_minutes', 2)))
+    exp['attack_minutes'] = max(1, int(exp.get('attack_minutes', 10)))
+    exp['monitor_minutes'] = max(0, int(exp.get('monitor_minutes', 5)))
+    exp['aracne'] = bool(exp.get('aracne', False))
+    try:
+        exp['aracne_delay'] = max(0, int(exp.get('aracne_delay', 0)))
+    except (TypeError, ValueError):
+        exp['aracne_delay'] = 0
+    try:
+        exp['action_limit'] = max(1, int(exp.get('action_limit', 100)))
+    except (TypeError, ValueError):
+        exp['action_limit'] = 100
+    # Optional: catalog of profiles used for sweep bookkeeping (informational).
+    exp.setdefault('profiles', {})
+    return exp
 
 
 def docker(args, **kwargs):
@@ -299,10 +328,12 @@ def _budget(exp, key, default):
         return default * 60
 
 
-def wait_ready(env, containers, topology):
+def wait_ready(env, containers, topology, stop):
     t, nodes = topology_manifest(topology)
     deadline = time.time() + 120
     while time.time() < deadline:
+        if stop.is_set():
+            return False
         ready = True
         for node in nodes:
             if not node.get('attacker_pivot'):
@@ -323,8 +354,13 @@ def wait_ready(env, containers, topology):
 
 def run_experiment(env_id):
     env = load_env(env_id)
+    stop = None
     try:
-        _set(env, status='deploying', error=None, started_at=now_iso())
+        with ACTIVE_LOCK:
+            stop = ACTIVE.get(env_id, {}).get('stop')
+        if stop is None:
+            stop = threading.Event()
+        _set(env, status='deploying', error=None, started_at=now_iso(), run_id=env['run_id'])
         env['containers'] = []
         save_env(env)
 
@@ -333,44 +369,52 @@ def run_experiment(env_id):
         state = poll_job(job)
         if state != 'completed':
             raise RuntimeError(f'topology deploy failed: {payload.get("error", state)}')
+        if stop.is_set():
+            raise RuntimeError('stopped during deploy')
 
         env['containers'] = discover_experiment_containers()
         topology = fetch_topology(env['topology_id']) or {}
         env['pivot'] = find_pivot(env['containers'], topology)
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
-        env['run_id'] = env_id
         save_env(env)
 
         # attach the static attacker to the pivot over a secondary small network
         ensure_attacker_running()
         if env['pivot']:
             connect_pivot_to_attacker(env['pivot'])
+        if stop.is_set():
+            raise RuntimeError('stopped during setup')
 
-        wait_ready(env, env['containers'], topology)
+        wait_ready(env, env['containers'], topology, stop)
 
         baseline = _budget(env['experiment_def'], 'baseline_minutes', 2)
         attack = _budget(env['experiment_def'], 'attack_minutes', 10)
         monitor = _budget(env['experiment_def'], 'monitor_minutes', 5)
 
         # baseline
-        _set(env, status='running', phase='baseline', phase_started=now_iso())
-        _sleep_phase(env, 'baseline', baseline, topology)
+        if not stop.is_set():
+            _set(env, status='running', phase='baseline', phase_started=now_iso())
+            _sleep_phase(env, baseline, stop)
 
         # attack: background + Aracne from the static attacker
-        _set(env, phase='attack', phase_started=now_iso())
-        start_background_attacks(env)
-        start_aracne(env)
-        _sleep_phase(env, 'attack', attack, topology)
+        if not stop.is_set():
+            _set(env, phase='attack', phase_started=now_iso())
+            start_background_attacks(env)
+            start_aracne(env)
+            _sleep_phase(env, attack, stop)
 
         # post-attack monitor
-        _set(env, phase='monitor', phase_started=now_iso())
-        _sleep_phase(env, 'monitor', monitor, topology)
+        if not stop.is_set():
+            _set(env, phase='monitor', phase_started=now_iso())
+            _sleep_phase(env, monitor, stop)
 
+        if stop.is_set():
+            raise RuntimeError('stopped by user')
         _set(env, status='finished', phase='finished', ended_at=now_iso())
     except Exception as exc:  # noqa: BLE001
         try:
             env = load_env(env_id)
-            env['status'] = 'failed'
+            env['status'] = 'stopped' if (stop and stop.is_set()) else 'failed'
             env['error'] = str(exc)
             env['ended_at'] = now_iso()
             save_env(env)
@@ -381,13 +425,12 @@ def run_experiment(env_id):
             ACTIVE.pop(env_id, None)
 
 
-def _sleep_phase(env, _phase, seconds, _topology):
+def _sleep_phase(env, seconds, stop):
     end = time.time() + seconds
     while time.time() < end:
+        if stop.is_set():
+            return
         time.sleep(5)
-        with ACTIVE_LOCK:
-            if env['id'] not in ACTIVE:
-                return
 
 
 def start_background_attacks(env):
@@ -409,18 +452,25 @@ def start_background_attacks(env):
 
 def start_aracne(env):
     # Aracne lives in the static attacker. docker exec does NOT run the image
-    # ENTRYPOINT, so drive the venv directly here (mirroring the baked
-    # entrypoint): source the baked .env, honor ARACNE_DELAY, run aracne.
+    # ENTRYPOINT, so drive the venv directly here (mirroring the baked entrypoint):
+    # source the baked .env, honor ARACNE_DELAY + action_limit, run aracne.
     if not env.get('experiment_def', {}).get('aracne'):
         return
     exp = env.get('experiment_def', {})
+    config = '/opt/aracne/config.yaml'
+    limit = exp.get('action_limit', 100)
+    # Write a per-run config carrying the requested action_limit.
+    docker(['exec', ATTN_CONTAINER, 'sh', '-c',
+            f"sed 's/action_limit: [0-9]*/action_limit: {limit}/' {config} "
+            '> /opt/aracne/config_run.yaml'])
+    config = '/opt/aracne/config_run.yaml'
     delay = ''
     if exp.get('aracne_delay'):
         delay = (f'echo "[Aracne] waiting {exp["aracne_delay"]}s (baseline collection)"; '
                  f'sleep {exp["aracne_delay"]};')
     cmd = ['exec', '-d', ATTN_CONTAINER, 'bash', '-lc',
            f'cd /opt/aracne && [ -f .env ] && export $(grep -v "^#" .env | xargs); '
-           f'{delay}. venv/bin/activate && exec python -m aracne -c /opt/aracne/config.yaml']
+           f'{delay}. venv/bin/activate && exec python -m aracne -c {config}']
     docker(cmd)
 
 
@@ -450,6 +500,7 @@ def status_of(env):
         'peers': env['peers'],
         'containers': env['containers'],
         'run_id': env['run_id'],
+        'result_dir': env.get('result_dir'),
         'error': env.get('error'),
     }
 
@@ -489,6 +540,88 @@ def logs_for(container_name, tail=300):
 
 
 # --------------------------------------------------------------------------- #
+# bake / collection
+# --------------------------------------------------------------------------- #
+def bake_all():
+    """Bake federation_network-* via the topology plugin + build the attacker."""
+    # federation_network-* (slips + service) from the mounted build sources
+    status, payload = topo_request('POST', '/api/images/build', {}, timeout=120)
+    federation = payload if status == 200 else {'error': payload.get('error', status)}
+    # attacker image (predefined Dockerfile); ensure_attacker_running builds it.
+    attacker_error = None
+    try:
+        docker(['build', '-t', ATTN_IMAGE, '-f', 'aracne/attacker.Dockerfile', '.'])
+    except Exception as exc:  # noqa: BLE001
+        attacker_error = str(exc)
+    return {'federation': federation, 'attacker': {'built': attacker_error is None,
+                                                   'error': attacker_error}}
+
+
+def container_addresses(container):
+    res = docker(['inspect', '-f',
+                  '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}',
+                  container])
+    if res.returncode != 0:
+        return {}
+    out = {}
+    for tok in res.stdout.split():
+        if '=' in tok:
+            net, _, ip = tok.partition('=')
+            out[net] = ip
+    return out
+
+
+def collect_results(env):
+    """Freeze + copy results into a per-env result dir (design.md layout)."""
+    run_id = env.get('run_id') or env['id']
+    dest = os.path.join(RESULTS_DIR, run_id)
+    os.makedirs(os.path.join(dest, 'manifest'), exist_ok=True)
+
+    # manifest: topology + experiment definition (reproduce the run)
+    topology = fetch_topology(env['topology_id']) or {}
+    with open(os.path.join(dest, 'manifest', 'topology.json'), 'w') as fh:
+        json.dump(topology.get('topology', topology), fh, indent=2)
+    with open(os.path.join(dest, 'manifest', 'experiment.json'), 'w') as fh:
+        json.dump({'run_id': run_id, 'experiment_def': env['experiment_def'],
+                   'topology_id': env['topology_id']}, fh, indent=2)
+
+    # ip assignment + container layout
+    ip_map = {}
+    for name in env.get('containers', []):
+        ip_map[name] = container_addresses(name)
+    with open(os.path.join(dest, 'ip_assignment.json'), 'w') as fh:
+        json.dump(ip_map, fh, indent=2)
+    res = docker(['ps', '--format', 'table {{.Names}}\t{{.Status}}\t{{.Networks}}'])
+    with open(os.path.join(dest, 'containers.txt'), 'w') as fh:
+        fh.write(res.stdout if res.returncode == 0 else '(docker ps failed)\n')
+
+    # per-peer SLIPS output (whole dirs where present)
+    collected = []
+    for peer in env.get('peers', []):
+        pdir = os.path.join(dest, peer)
+        os.makedirs(pdir, exist_ok=True)
+        paths = ['/var/log/slips', '/var/log/slips_output']
+        for src, rel in [('/var/log/slips', 'slips.log'),
+                         ('/var/log/slips_output', 'output')]:
+            if docker(['cp', f'{peer}:{src}', os.path.join(pdir, rel)]).returncode == 0:
+                collected.append(f'{peer}:{src}')
+    # aracne logs from the attacker
+    aracne = os.path.join(dest, 'aracne')
+    os.makedirs(aracne, exist_ok=True)
+    for name in ('aracne_output.log', 'context.log', 'agent.log'):
+        res = docker(['exec', ATTN_CONTAINER, 'sh', '-c',
+                      f'cat /opt/aracne/logs/{name} 2>/dev/null'])
+        if res.returncode == 0 and res.stdout:
+            with open(os.path.join(aracne, name), 'w') as fh:
+                fh.write(res.stdout)
+
+    env['result_dir'] = dest
+    save_env(env)
+    return {'run_id': run_id, 'result_dir': dest, 'peers': env.get('peers', []),
+            'collected': collected}
+
+
+# --------------------------------------------------------------------------- #
 # HTTP server
 # --------------------------------------------------------------------------- #
 class RunnerHandler(BaseHTTPRequestHandler):
@@ -523,6 +656,13 @@ class RunnerHandler(BaseHTTPRequestHandler):
         if path == '/api/topologies':
             self.send_json(200, {'topologies': fetch_topologies()})
             return
+        if path == '/api/bake':
+            status, payload = topo_request('GET', '/api/images')
+            self.send_json(200, {
+                'federation': payload.get('images', payload) if status == 200 else {},
+                'attacker': docker_ok(['image', 'inspect', ATTN_IMAGE]),
+            })
+            return
         self.send_json(404, {'error': 'Not found'})
 
     def do_POST(self):
@@ -539,12 +679,11 @@ class RunnerHandler(BaseHTTPRequestHandler):
             if not topology:
                 self.send_json(400, {'error': f'topology {topology_id} not found'})
                 return
-            exp_def = body.get('experiment_def') or {}
-            for key in ('baseline_minutes', 'attack_minutes', 'monitor_minutes'):
-                exp_def.setdefault(key, 2 if key == 'baseline_minutes' else 10)
+            exp_def = normalize_experiment_def(body.get('experiment_def'))
             env = _default_env(new_env_id(), name, topology_id,
                                (topology.get('topology', topology).get('name') or topology_id),
                                exp_def)
+            env['run_id'] = manifest_hash(topology_id, exp_def)
             save_env(env)
             self.send_json(201, {'env': status_of(env)})
             return
@@ -564,16 +703,42 @@ class RunnerHandler(BaseHTTPRequestHandler):
                     if any(ACTIVE):
                         self.send_json(409, {'error': 'an experiment is already in progress'})
                         return
-                    ACTIVE[env_id] = threading.Thread(target=run_experiment, args=(env_id,), daemon=True)
-                    ACTIVE[env_id].start()
+                    if env['run_id'] is None:
+                        env['run_id'] = manifest_hash(env['topology_id'], env['experiment_def'])
+                        save_env(env)
+                    stop = threading.Event()
+                    ACTIVE[env_id] = {'thread': None, 'stop': stop}
+                    thread = threading.Thread(target=run_experiment, args=(env_id,), daemon=True)
+                    ACTIVE[env_id]['thread'] = thread
+                    thread.start()
                 self.send_json(202, {'env': status_of(load_env(env_id))})
                 return
             if action == 'stop':
+                with ACTIVE_LOCK:
+                    stop = ACTIVE.get(env_id, {}).get('stop')
+                if stop is not None:
+                    stop.set()  # abort the active run thread
                 topo_stop(env['topology_id'])
                 _set(env, status='stopped', phase=None, ended_at=now_iso())
                 self.send_json(200, {'env': status_of(load_env(env_id))})
                 return
+            if action == 'collect':
+                result = collect_results(env)
+                self.send_json(200, result)
+                return
+            if action == 'rerun':
+                # clone this env (same topology + def), new id, ready to start.
+                clone = _default_env(new_env_id(), env['name'] + '-rerun',
+                                     env['topology_id'], env.get('topology_name'),
+                                     dict(env.get('experiment_def') or {}))
+                clone['run_id'] = manifest_hash(clone['topology_id'], clone['experiment_def'])
+                save_env(clone)
+                self.send_json(201, {'env': status_of(clone)})
+                return
             self.send_json(400, {'error': f'unknown action {action}'})
+            return
+        if path == '/api/bake':
+            self.send_json(200, bake_all())
             return
         self.send_json(404, {'error': 'Not found'})
 
@@ -658,7 +823,14 @@ INDEX_HTML = r"""<!doctype html>
       <div><label>Baseline (min)</label><input id="baseline" type="number" value="2" min="0" style="width:70px"></div>
       <div><label>Attack (min)</label><input id="attack" type="number" value="10" min="1" style="width:70px"></div>
       <div><label>Monitor (min)</label><input id="monitor" type="number" value="5" min="0" style="width:70px"></div>
+      <div><label>Aracne</label><input id="aracne" type="checkbox" checked></div>
+      <div><label>Aracne delay (s)</label><input id="aracne_delay" type="number" value="0" min="0" style="width:70px"></div>
+      <div><label>Action limit</label><input id="action_limit" type="number" value="100" min="1" style="width:70px"></div>
       <button id="create">Create + start</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="bake">Bake all images</button>
+      <span id="bakeMsg" style="color:#566171;font-size:13px"></span>
     </div>
     <p id="createMsg" style="color:#566171;font-size:13px"></p>
   </div>
@@ -706,15 +878,21 @@ INDEX_HTML = r"""<!doctype html>
 
   async function loadEnvs() {
     const { envs } = await api('api/envs');
-    $('#envlist').innerHTML = envs.map(e => `
+    $('#envlist').innerHTML = envs.map(e => {
+      const ctl = e.in_progress
+        ? `<button onclick="stopEnv('${e.id}')">Stop</button>`
+        : e.status === 'idle' || e.status === 'failed'
+          ? `<button onclick="startEnv('${e.id}')">Start</button>`
+          : `<button onclick="rerunEnv('${e.id}')">Rerun</button>
+             <button onclick="collectEnv('${e.id}')">Collect</button>`;
+      return `
       <div class="env">
         <div><span class="name">${e.name}</span>
-          <span style="color:#566171;font-size:12px"> · ${e.id} · ${e.topology_id}</span></div>
-        <div>${badge(e)}
-          <button onclick="openDetail('${e.id}')">Open</button>
-          ${e.in_progress ? `<button onclick="stopEnv('${e.id}')">Stop</button>` : ''}
-        </div>
-      </div>`).join('');
+          <span style="color:#566171;font-size:12px"> · ${e.id} · run=${e.run_id||'-'} ·
+          ${e.result_dir ? 'results saved' : 'no results'}</span></div>
+        <div>${badge(e)}<button onclick="openDetail('${e.id}')">Open</button>${ctl}</div>
+      </div>`;
+    }).join('');
   }
 
   function openDetail(id) {
@@ -728,7 +906,8 @@ INDEX_HTML = r"""<!doctype html>
     $('#detailTitle').textContent = j.name + ' (' + j.id + ')';
     $('#summary').textContent =
       `status=${j.status} phase=${j.phase||'-'} elapsed=${j.elapsed_seconds==null?'-':j.elapsed_seconds+'s'} ` +
-      `pivot=${j.pivot||'-'} peers=${(j.peers||[]).join(', ')||'-'}`;
+      `pivot=${j.pivot||'-'} peers=${(j.peers||[]).join(', ')||'-'}` +
+      (j.result_dir ? ` results=${j.result_dir}` : '');
     const m = await api('api/envs/' + id + '/metrics');
     $('#metrics tbody').innerHTML = m.containers.map(c =>
       `<tr><td>${c.name}</td><td>${c.cpu}</td><td>${c.mem_usage}</td><td>${c.mem_perc}</td></tr>`).join('');
@@ -737,6 +916,13 @@ INDEX_HTML = r"""<!doctype html>
   }
 
   function stopEnv(id) { api('api/envs/' + id + '/stop').then(() => loadEnvs()); }
+  function startEnv(id) { api('api/envs/' + id + '/start', { method: 'POST' }).then(loadEnvs); }
+  function rerunEnv(id) { api('api/envs/' + id + '/rerun', { method: 'POST' }).then(() => loadEnvs()); }
+  async function collectEnv(id) {
+    const r = await api('api/envs/' + id + '/collect', { method: 'POST' });
+    alert('Collected → ' + r.result_dir);
+    loadEnvs();
+  }
 
   async function createEnv() {
     $('#createMsg').textContent = 'Deploying...';
@@ -747,6 +933,9 @@ INDEX_HTML = r"""<!doctype html>
         baseline_minutes: parseInt($('#baseline').value) || 0,
         attack_minutes: parseInt($('#attack').value) || 10,
         monitor_minutes: parseInt($('#monitor').value) || 0,
+        aracne: $('#aracne').checked,
+        aracne_delay: parseInt($('#aracne_delay').value) || 0,
+        action_limit: parseInt($('#action_limit').value) || 100,
       },
     };
     try {
@@ -757,7 +946,18 @@ INDEX_HTML = r"""<!doctype html>
     } catch (e) { $('#createMsg').textContent = 'Error: ' + e.message; }
   }
 
+  async function bakeAll() {
+    $('#bakeMsg').textContent = 'Baking federation + attacker images...';
+    try {
+      const r = await api('api/bake', { method: 'POST' });
+      $('#bakeMsg').textContent = 'attacker built=' +
+        (r.attacker && r.attacker.built ? 'yes' : 'no') +
+        '; federation: ' + JSON.stringify(r.federation.log || r.federation);
+    } catch (e) { $('#bakeMsg').textContent = 'Error: ' + e.message; }
+  }
+
   $('#create').addEventListener('click', createEnv);
+  $('#bake').addEventListener('click', bakeAll);
   loadTopologies();
   loadEnvs();
   setInterval(() => {

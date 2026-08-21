@@ -27,7 +27,12 @@ SIGINT shutdown, iframe-proxied UI with relative paths).
   pivot by hostname; the pivot stays on the topology's own network for services.
 - Watches the run: **detects an experiment in progress**, streams **metrics**
   (JSON polling over `docker stats`), and tails the **Aracne / pivot log**.
-- Persists all `env`s so **old experiments can be selected and inspected** later.
+- **Collects results** into a per-`env` result dir (`manifest/`,
+  `ip_assignment.json`, `containers.txt`, per-peer SLIPS output, Aracne logs),
+  keyed by a stable `run_id` (timestamp + manifest hash) so identical configs
+  map to the same run across sweeps.
+- Persists all `env`s so **old experiments can be selected and inspected** (and
+  re-run / collected) later.
 
 ## Files
 
@@ -78,9 +83,13 @@ Base URL (local): `http://127.0.0.1:9003`
 | `POST` | `/api/envs` | create an env from `topology_id` + `experiment_def` |
 | `GET` | `/api/envs/<id>` | env status (phase, elapsed, pivot, peers) |
 | `POST` | `/api/envs/<id>/start` | deploy topology, attach attacker, run phases |
-| `POST` | `/api/envs/<id>/stop` | stop + tear down |
+| `POST` | `/api/envs/<id>/stop` | stop + abort the run, tear down |
+| `POST` | `/api/envs/<id>/rerun` | clone the env (same config, new id, ready to start) |
+| `POST` | `/api/envs/<id>/collect` | collect results into the per-env result dir |
 | `GET` | `/api/envs/<id>/metrics` | realtime metric snapshot (JSON polling) |
-| `GET` | `/api/envs/<id>/logs?container=<name>` | tail of a container's log |
+| `GET` | `/api/envs/<id>/logs?container=<name>` | tail a container's log (`aracne` = Aracne files) |
+| `POST` | `/api/bake` | bake federation_network-* (via topology API) + the attacker |
+| `GET` | `/api/bake` | bake status (which images exist) |
 | `GET` | `/api/topologies` | list topologies from the topology plugin |
 
 Minimal headless run:
@@ -112,12 +121,14 @@ curl -s "http://127.0.0.1:9003/api/envs/<env-id>/logs?container=<pivot>"
 ## Notes / roadmap
 
 - The run lifecycle (deploy → ready → baseline → attack → monitor → finished)
-  is implemented in `run_experiment()`. Stop currently marks the env stopped and
-  asks the topology plugin to tear down.
-- Aracne is started by exec'ing `aracne` through the predefined entrypoint
-  (`start_aracne`, gated behind `experiment_def.aracne`), which honors the baked
-  config and `ARACNE_DELAY`. Its log is read from
+  is implemented in `run_experiment()`. Stop aborts the running thread and asks
+  the topology plugin to tear down.
+- Aracne is started by exec'ing the venv directly (`start_aracne`, gated behind
+  `experiment_def.aracne`), honoring `ARACNE_DELAY` + `action_limit` (a per-run
+  config is written). Its log is read from
   `/opt/aracne/logs/{aracne_output,context}.log` inside the attacker. Background
   nmap/SSH attacks from the pivot are enabled and produce alerts.
-- Full result collection / visualization mirrors `design.md` of the topology
-  plugin and is the next milestone.
+- Result collection writes the layout defined in `design.md` of the topology
+  plugin and `docs/scl-plugins-design.md` of the experiment project.
+- Roadmap: scale validation 5 → 10 → 20 → 50 nodes; a future Battery/Sweep
+  entity composing many `env`s for `experiment × topology` sweeps.
