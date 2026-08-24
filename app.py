@@ -14,6 +14,8 @@ graceful SIGINT/SIGTERM shutdown, UI proxied through the dashboard iframe
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -34,6 +36,12 @@ DATA_DIR = os.environ.get('DATA_DIR', '/app/data')
 ENVS_DIR = os.path.join(DATA_DIR, 'envs')
 RESULTS_DIR = os.path.join(DATA_DIR, 'results')
 
+# Host base of the live SLIPS runtime logs (must match the Network Topology
+# plugin's EXPERIMENTS_ROOT, which bind-mounts them). Configurable per device;
+# default matches the topology plugin. Used by collect_results to read the
+# real-time logs directly instead of docker-cp at end-of-run.
+EXPERIMENTS_ROOT = os.environ.get('EXPERIMENTS_ROOT', '/var/lib/scl-experiments')
+
 ATTN_CONTAINER = 'scl-plugin-experiment-runner-attacker'
 ATTN_IMAGE = 'scl-plugin-experiment-runner-attacker:latest'
 
@@ -53,6 +61,11 @@ INDEX_HTML = None
 # --------------------------------------------------------------------------- #
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def slugify(value):
+    slug = re.sub(r'[^a-z0-9]+', '-', str(value).lower()).strip('-')
+    return slug or 'experiment'
 
 
 def manifest_hash(topology_id, experiment_def):
@@ -204,8 +217,11 @@ def fetch_topology(topology_id):
     return payload if status == 200 else None
 
 
-def topo_start(topology_id):
-    status, payload = topo_request('POST', f'/api/topologies/{topology_id}/start', {})
+def topo_start(topology_id, log_name=None):
+    # log_name = the experiment name -> the topology plugin bind-mounts each
+    # slips peer's runtime logs to EXPERIMENTS_ROOT/<log_name>/<peer> in real time.
+    body = {'log_name': log_name} if log_name else {}
+    status, payload = topo_request('POST', f'/api/topologies/{topology_id}/start', body)
     return (None if status != 200 else payload.get('job_id')), payload
 
 
@@ -373,7 +389,7 @@ def run_experiment(env_id):
         save_env(env)
 
         # 1) deploy the saved topology (pivot already baked in) via topology API
-        job, payload = topo_start(env['topology_id'])
+        job, payload = topo_start(env['topology_id'], log_name=env.get('name'))
         state = poll_job(job)
         if state != 'completed':
             raise RuntimeError(f'topology deploy failed: {payload.get("error", state)}')
@@ -603,12 +619,27 @@ def collect_results(env):
     with open(os.path.join(dest, 'containers.txt'), 'w') as fh:
         fh.write(res.stdout if res.returncode == 0 else '(docker ps failed)\n')
 
-    # per-peer SLIPS output (whole dirs where present)
+    # per-peer SLIPS runtime logs: prefer the real-time host bind mounts
+    # (EXPERIMENTS_ROOT/<experiment>/<peer>), falling back to docker cp.
     collected = []
+    log_rel = slugify(env.get('name') or env.get('topology_id'))
+    live_peer_dir = os.path.join(EXPERIMENTS_ROOT, log_rel)
     for peer in env.get('peers', []):
         pdir = os.path.join(dest, peer)
         os.makedirs(pdir, exist_ok=True)
-        paths = ['/var/log/slips', '/var/log/slips_output']
+        live_peer = os.path.join(live_peer_dir, peer)
+        from_live = False
+        for sub, rel in [('slips', 'slips.log'), ('slips_output', 'output')]:
+            src = os.path.join(live_peer, sub)
+            if os.path.exists(src):
+                try:
+                    shutil.copytree(src, os.path.join(pdir, rel), dirs_exist_ok=True)
+                    from_live = True
+                except OSError:
+                    pass
+        if from_live:
+            collected.append(f'{peer}:live:{live_peer}')
+            continue
         for src, rel in [('/var/log/slips', 'slips.log'),
                          ('/var/log/slips_output', 'output')]:
             if docker(['cp', f'{peer}:{src}', os.path.join(pdir, rel)]).returncode == 0:

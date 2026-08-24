@@ -117,6 +117,23 @@ curl -s "http://127.0.0.1:9003/api/envs/<env-id>/logs?container=<pivot>"
 - `FEDERATION_BUILD_SOURCES` → mount point of the topology/runner source tree for
   baking `federation_network-*` images (passed through to the topology plugin).
 - `TOPOLOGY_API_URL` → topology plugin control plane hostname.
+- `EXPERIMENTS_ROOT` → host base of the live SLIPS logs (must equal the topology
+  plugin's `EXPERIMENTS_ROOT`). The control plane mounts it so `collect` reads
+  the real-time logs directly.
+
+## Live runtime logs
+
+Starting an experiment deploys the topology with `log_name=<experiment name>`,
+so the **Network Topology** plugin bind-mounts each SLIPS peer's runtime logs to
+the host in real time:
+
+```
+<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips
+<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output
+```
+
+`collect` prefers these mounted logs (no end-of-run `docker cp` for SLIPS) and
+falls back to `docker cp` if the mount isn't present.
 
 ## Notes / roadmap
 
