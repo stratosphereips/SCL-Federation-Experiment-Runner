@@ -121,7 +121,7 @@ def topo(monkeypatch):
     # Make the topology plugin API hermetic for all tests by default.
     monkeypatch.setattr(app, "fetch_topology", lambda tid: dict(FAKE_TOPOLOGY))
     monkeypatch.setattr(app, "fetch_topologies", lambda: [])
-    monkeypatch.setattr(app, "topo_start", lambda tid: ("job", {}))
+    monkeypatch.setattr(app, "topo_start", lambda tid, log_name=None: ("job", {}))
     monkeypatch.setattr(app, "topo_stop", lambda tid: ("job", {}))
     monkeypatch.setattr(app, "poll_job", lambda job, timeout=30: "completed")
     monkeypatch.setattr(app, "topo_request",
@@ -295,3 +295,34 @@ def test_bake_build(server, topo):
 def test_unknown_endpoint_404(server):
     status, parsed = server("GET", "/api/nope")
     assert status == 404
+
+
+# --------------------------------------------------------------------------- #
+# visuals
+# --------------------------------------------------------------------------- #
+def test_visuals_summary_empty(server, topo):
+    _, created = server("POST", "/api/envs", {"name": "r", "topology_id": "t-1"})
+    env_id = created["env"]["id"]
+    status, parsed = server("GET", f"/api/envs/{env_id}/visuals")
+    assert status == 200
+    assert "charts" in parsed
+    assert "peers" in parsed
+    # no live logs yet -> log_dir_exists False, peers present with zero counts
+    assert parsed["log_dir_exists"] is False
+    for peer in parsed["peers"].values():
+        assert peer["trains"] == 0
+
+
+def test_visuals_chart_no_data_404(server, topo):
+    _, created = server("POST", "/api/envs", {"name": "r", "topology_id": "t-1"})
+    env_id = created["env"]["id"]
+    status, parsed = server("GET", f"/api/envs/{env_id}/visuals/local_training.png")
+    assert status == 404
+
+
+def test_visuals_unknown_chart_404(server, topo):
+    _, created = server("POST", "/api/envs", {"name": "r", "topology_id": "t-1"})
+    env_id = created["env"]["id"]
+    status, parsed = server("GET", f"/api/envs/{env_id}/visuals/bogus.png")
+    assert status == 404
+    assert "unknown chart" in parsed["error"]

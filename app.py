@@ -26,6 +26,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+try:
+    import visualizer as viz
+except Exception:  # noqa: BLE001  (numpy/matplotlib not installed -> visuals disabled)
+    viz = None
+
 HOST = os.environ.get('HOST', '0.0.0.0')
 PORT = int(os.environ.get('PORT', '9003'))
 
@@ -595,6 +600,17 @@ def container_addresses(container):
     return out
 
 
+def make_visualizer(env):
+    """Build a live Visualizer reading EXPERIMENTS_ROOT/<experiment>/<peer> logs."""
+    if viz is None:
+        return None
+    peers = env.get('peers') or []
+    if not peers:
+        peers = [f'slips-{i}' for i in (1, 2, 3)]
+    return viz.Visualizer(slugify(env.get('name') or env.get('topology_id') or 'experiment'),
+                          peers, EXPERIMENTS_ROOT)
+
+
 def collect_results(env):
     """Freeze + copy results into a per-env result dir (design.md layout)."""
     run_id = env.get('run_id') or env['id']
@@ -692,6 +708,26 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 if action == 'logs':
                     container = self.query('container', env.get('pivot') or (env['peers'][0] if env.get('peers') else ATTN_CONTAINER))
                     self.send_json(200, {'container': container, 'log': logs_for(container)})
+                    return
+                if action == 'visuals':
+                    if viz is None:
+                        self.send_json(501, {'error': 'visualizer unavailable (numpy/matplotlib missing)'})
+                        return
+                    visualizer = make_visualizer(env)
+                    if len(parts) >= 3:
+                        name = parts[2]
+                        if name.endswith('.png'):
+                            name = name[:-4]
+                        if name not in viz.CHART_TYPES:
+                            self.send_json(404, {'error': f'unknown chart {name}'})
+                            return
+                        data = visualizer.chart(name, self.query('peer', None))
+                        if data is None:
+                            self.send_json(404, {'error': 'no data for chart yet (logs not present)'})
+                            return
+                        self.send_bytes(200, data, 'image/png')
+                        return
+                    self.send_json(200, visualizer.summary())
                     return
             self.send_json(404, {'error': 'env not found'})
             return
@@ -822,6 +858,13 @@ class RunnerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
+    def send_bytes(self, code, data, content_type):
+        self.send_response(code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
 
 INDEX_HTML = r"""<!doctype html>
 <html lang="en">
@@ -851,6 +894,8 @@ INDEX_HTML = r"""<!doctype html>
     .badge.failed { background:#d64545; }
     pre { background:#0f172a; color:#d7e0f0; padding:12px; border-radius:8px;
           max-height:260px; overflow:auto; font-size:12px; }
+    #visuals figure { margin:0 0 12px; }
+    #visuals img { max-width:100%; border:1px solid #e2e6ef; border-radius:8px; background:#fff; }
     table { width:100%; border-collapse:collapse; font-size:13px; }
     th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #eef1f6; }
     #detail { display:none; }
@@ -891,6 +936,15 @@ INDEX_HTML = r"""<!doctype html>
     <h4>Metrics (polling)</h4>
     <table id="metrics"><thead><tr><th>container</th><th>cpu</th><th>mem</th><th>mem%</th></tr></thead>
       <tbody></tbody></table>
+    <h4>Visuals (live, from SLIPS logs)</h4>
+    <div id="visuals-summary" style="font-size:13px;color:#566171"></div>
+    <div id="visuals">
+      <figure><img id="v-timeline" alt="timeline"></figure>
+      <figure><img id="v-local_training" alt="local training"></figure>
+      <figure><img id="v-merged_training" alt="merged training"></figure>
+      <figure><img id="v-cumulative_labels" alt="cumulative labels"></figure>
+      <figure><img id="v-cumulative_accuracy" alt="cumulative accuracy"></figure>
+    </div>
     <h4 id="logTitle">Aracne / pivot log</h4>
     <pre id="log"></pre>
   </div>
@@ -958,6 +1012,22 @@ INDEX_HTML = r"""<!doctype html>
       `<tr><td>${c.name}</td><td>${c.cpu}</td><td>${c.mem_usage}</td><td>${c.mem_perc}</td></tr>`).join('');
     const log = await api('api/envs/' + id + '/logs?container=aracne');
     $('#log').textContent = (log.log || '(no log)').slice(-20000);
+    try {
+      const vs = await api('api/envs/' + id + '/visuals');
+      let ss = '';
+      for (const [p, m] of Object.entries(vs.peers || {})) {
+        ss += `<b>${p}</b>: trains=${m.trains} merges=${m.merges} alerts=${m.alerts} ` +
+          `loss=${m.last_loss ?? '-'} acc=${m.last_accuracy == null ? '-' : m.last_accuracy.toFixed(3)} ` +
+          `F1=${m.last_f1 == null ? '-' : m.last_f1.toFixed(3)} ` +
+          `cum=${m.cumulative_mal}mal/${m.cumulative_ben}ben<br>`;
+      }
+      $('#visuals-summary').innerHTML = ss || '<i>no live logs yet</i>';
+      const t = Date.now();
+      ['timeline', 'local_training', 'merged_training', 'cumulative_labels', 'cumulative_accuracy']
+        .forEach(n => { $('#v-' + n).src = 'api/envs/' + id + '/visuals/' + n + '.png?_=' + t; });
+    } catch (e) {
+      $('#visuals-summary').textContent = 'visuals unavailable: ' + e.message;
+    }
   }
 
   function stopEnv(id) { api('api/envs/' + id + '/stop').then(() => loadEnvs()); }

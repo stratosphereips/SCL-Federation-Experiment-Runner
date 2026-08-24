@@ -135,6 +135,19 @@ the host in real time:
 `collect` prefers these mounted logs (no end-of-run `docker cp` for SLIPS) and
 falls back to `docker cp` if the mount isn't present.
 
+## Live visuals
+
+A `Visualizer` in this plugin reads the real-time mounted logs and renders the
+federated-metric plots (ported from the thesis CLI visualizer) as PNGs served
+by the API, so the dashboard shows them live:
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/envs/<id>/visuals` | JSON summary: per-peer trains/merges/alerts, last loss/acc/F1/FPR, cumulative mal/ben labels |
+| `GET /api/envs/<id>/visuals/<chart>.png` | rendered chart (`timeline`, `local_training`, `merged_training`, `cumulative_labels`, `cumulative_accuracy`); optional `?peer=<name>` |
+
+The control plane needs `numpy` + `matplotlib` (already in its `Dockerfile`).
+
 ## Notes / roadmap
 
 - The run lifecycle (deploy → ready → baseline → attack → monitor → finished)
