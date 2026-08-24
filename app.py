@@ -132,14 +132,22 @@ def ensure_env_dir():
 
 
 def load_env(env_id):
-    with open(env_path(env_id), 'r') as fh:
-        return json.load(fh)
+    try:
+        with open(env_path(env_id), 'r') as fh:
+            return json.load(fh)
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def save_env(env):
     ensure_env_dir()
-    with open(env_path(env_id_or(env)), 'w') as fh:
+    # Atomic write (tmp + replace) so a concurrently-running experiment thread
+    # never leaves a torn/partial JSON for readers (e.g. status polling).
+    path = env_path(env_id_or(env))
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as fh:
         json.dump(env, fh, indent=2)
+    os.replace(tmp, path)
 
 
 def env_id_or(env):
@@ -640,6 +648,9 @@ class RunnerHandler(BaseHTTPRequestHandler):
             env_id = parts[0]
             if os.path.exists(env_path(env_id)):
                 env = load_env(env_id)
+                if env is None:
+                    self.send_json(500, {'error': 'env file unreadable/corrupt'})
+                    return
                 if len(parts) == 1:
                     self.send_json(200, status_of(env))
                     return
@@ -698,6 +709,9 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 self.send_json(404, {'error': 'env not found'})
                 return
             env = load_env(env_id)
+            if env is None:
+                self.send_json(500, {'error': 'env file unreadable/corrupt'})
+                return
             if action == 'start':
                 with ACTIVE_LOCK:
                     if any(ACTIVE):
