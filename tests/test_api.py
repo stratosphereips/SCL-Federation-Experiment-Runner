@@ -197,7 +197,7 @@ def test_stop_env(server, topo):
 
 def test_start_returns_202_and_completes(server, topo):
     # Drive the whole async run path hermetically.
-    topo.setattr(app, "discover_experiment_containers", lambda: [])
+    topo.setattr(app, "discover_experiment_containers", lambda topology_id=None: [])
     topo.setattr(app, "find_pivot", lambda c, t: None)
     topo.setattr(app, "ensure_attacker_running", lambda: "attacker")
     topo.setattr(app, "ensure_attack_network", lambda: "net")
@@ -229,7 +229,7 @@ def test_start_returns_202_and_completes(server, topo):
 
 def test_start_conflict_when_running(server, topo):
     # Two rapid starts: the second must 409 while the first is in progress.
-    topo.setattr(app, "discover_experiment_containers", lambda: [])
+    topo.setattr(app, "discover_experiment_containers", lambda topology_id=None: [])
     topo.setattr(app, "find_pivot", lambda c, t: None)
     topo.setattr(app, "ensure_attacker_running", lambda: "attacker")
     topo.setattr(app, "wait_ready", lambda *a, **k: True)
@@ -326,3 +326,157 @@ def test_visuals_unknown_chart_404(server, topo):
     status, parsed = server("GET", f"/api/envs/{env_id}/visuals/bogus.png")
     assert status == 404
     assert "unknown chart" in parsed["error"]
+
+
+# --------------------------------------------------------------------------- #
+# end-of-run lifecycle: freeze / collect / archive
+# --------------------------------------------------------------------------- #
+def test_normalize_experiment_def_lifecycle_defaults():
+    d = app.normalize_experiment_def({})
+    assert d["freeze_on_finish"] is True
+    assert d["collect_on_finish"] is True
+    assert d["archive_on_finish"] is True
+    d2 = app.normalize_experiment_def({"freeze_on_finish": False,
+                                       "collect_on_finish": False,
+                                       "archive_on_finish": False})
+    assert d2["freeze_on_finish"] is False
+    assert d2["collect_on_finish"] is False
+    assert d2["archive_on_finish"] is False
+
+
+def test_def_flag_defaults_for_legacy_envs():
+    # persisted envs from before the flags existed read as enabled
+    assert app._def_flag({"experiment_def": None}, "freeze_on_finish") is True
+    assert app._def_flag({"experiment_def": {}}, "collect_on_finish") is True
+    assert app._def_flag({"experiment_def": {"freeze_on_finish": False}},
+                         "freeze_on_finish") is False
+
+
+def test_discover_scoped_to_topology(monkeypatch):
+    names = [
+        "scl-topology-t-1-slips-1", "scl-topology-t-1-connect",
+        "scl-topology-t-2-slips-1",          # other run
+        "scl-dashboard", "scl-hackerlab",    # platform
+        "whatever-custom-name",              # legacy stack
+        "scl-plugin-experiment-runner-attacker",  # ignored prefix
+    ]
+    monkeypatch.setattr(app, "running_containers", lambda: names)
+    got = app.discover_experiment_containers("t-1")
+    assert sorted(got) == ["scl-topology-t-1-connect", "scl-topology-t-1-slips-1"]
+    # no filter -> everything except plugin-owned containers
+    assert set(app.discover_experiment_containers()) == set(names) - {
+        "scl-plugin-experiment-runner-attacker"}
+
+
+def test_pause_and_unpause(monkeypatch):
+    calls = []
+
+    def fake_docker(args, **kw):
+        calls.append(args[0])
+        ok = args[1] != "dead"
+        return _docker_fake(0 if ok else 1)
+
+    monkeypatch.setattr(app, "docker", fake_docker)
+    assert app.pause_containers(["a", "dead"]) == ["a"]
+    app.unpause_containers(["a", "b"])
+    assert calls == ["pause", "pause", "unpause", "unpause"]
+
+
+def test_archive_frozen_containers(tmp_path, monkeypatch):
+    # Fake the `docker export | gzip` shell pipeline: wait() produces the file.
+    def fake_popen(cmd, shell=False, **kw):
+        out_path = cmd.split(">")[-1].strip().strip("'")
+        return type("P", (), {"wait": lambda self: (open(out_path, "wb").write(b"gz"), 0)[1]})()
+
+    monkeypatch.setattr(app.subprocess, "Popen", fake_popen)
+    idx = app.archive_frozen_containers({"containers": ["c1", "c2"]}, str(tmp_path))
+    assert len(idx) == 2
+    assert all(e["archive"] and e["bytes"] == 2 for e in idx)
+    assert (tmp_path / "archives" / "index.json").exists()
+    assert (tmp_path / "archives" / "c1.tar.gz").read_bytes() == b"gz"
+
+
+def _drive_run_to_end(server, topo, experiment_def):
+    """Shared setup: start an env with instant phases, wait for terminal state."""
+    import time
+    # A previous test may have left a run thread in the module-global ACTIVE
+    # (the intentional start-conflict test leaves one behind; after its mocks
+    # are torn down that thread can get stuck in the *real* wait_ready loop).
+    # Signal-stop any such zombie, wait briefly, then evict what won't leave:
+    # /start must not hit a stale 409.
+    for entry in list(app.ACTIVE.values()):
+        entry['stop'].set()
+    for _ in range(50):
+        if not app.ACTIVE:
+            break
+        time.sleep(0.1)
+    if app.ACTIVE:
+        app.ACTIVE.clear()
+
+    topo.setattr(app, "discover_experiment_containers", lambda topology_id=None: [])
+    topo.setattr(app, "find_pivot", lambda c, t: None)
+    topo.setattr(app, "ensure_attacker_running", lambda: "attacker")
+    topo.setattr(app, "wait_ready", lambda *a, **k: True)
+    topo.setattr(app, "start_background_attacks", lambda env: None)
+    topo.setattr(app, "start_aracne", lambda env: None)
+    topo.setattr(app, "_budget", lambda exp, key, default: 0)
+    topo.setattr(app, "topo_request",
+                 lambda m, p, b=None, timeout=30: (200, {"images": {}}))
+
+    _, created = server("POST", "/api/envs", {
+        "name": "r", "topology_id": "t-1", "experiment_def": experiment_def,
+    })
+    env_id = created["env"]["id"]
+    status, started = server("POST", f"/api/envs/{env_id}/start")
+    assert status == 202
+    for _ in range(30):
+        _, parsed = server("GET", f"/api/envs/{env_id}")
+        if parsed["status"] in ("finished", "failed", "stopped"):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("run did not reach a terminal state")
+    # Terminal status is persisted before run_experiment pops itself from
+    # ACTIVE; wait for the thread to fully leave or a later test's /start
+    # would race into a 409.
+    for _ in range(30):
+        if not app.ACTIVE:
+            return parsed
+        time.sleep(0.1)
+    raise AssertionError("run thread did not leave ACTIVE")
+
+
+
+def test_finish_freezes_collects_and_archives_by_default(server, topo):
+    order = []
+    topo.setattr(app, "pause_containers",
+                 lambda names: order.append(("pause", list(names))) or [])
+    topo.setattr(app, "unpause_containers", lambda names: None)
+    topo.setattr(app, "collect_results",
+                 lambda env: order.append(("collect", env["id"])))
+    topo.setattr(app, "archive_frozen_containers",
+                 lambda env, dest: order.append(("archive", dest)) or [])
+    topo.setattr(app, "docker_ok", lambda args: False)  # no attacker to freeze
+
+    final = _drive_run_to_end(server, topo, {
+        "baseline_minutes": 0, "attack_minutes": 0, "monitor_minutes": 0})
+    assert final["status"] == "finished"
+    kinds = [k for k, _ in order]
+    assert kinds == ["pause", "collect", "archive"]
+
+
+def test_finish_lifecycle_disabled_by_flags(server, topo):
+    order = []
+    topo.setattr(app, "pause_containers",
+                 lambda names: order.append("pause") or [])
+    topo.setattr(app, "collect_results",
+                 lambda env: order.append("collect"))
+    topo.setattr(app, "archive_frozen_containers",
+                 lambda env, dest: order.append("archive") or [])
+
+    final = _drive_run_to_end(server, topo, {
+        "baseline_minutes": 0, "attack_minutes": 0, "monitor_minutes": 0,
+        "freeze_on_finish": False, "collect_on_finish": False,
+        "archive_on_finish": False})
+    assert final["status"] == "finished"
+    assert order == []

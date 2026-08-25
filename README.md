@@ -165,6 +165,31 @@ Attack work is split across two device types:
   `nmap -sS -A` + brute-forcing over the network subnet every 5 minutes. The old
   ad-hoc nmap/ssh attack loop inside the Aracne peer was removed.
 
+## End-of-run lifecycle
+
+At the **end time mark** (after the monitor phase) the run freezes the whole
+experiment immediately — nothing keeps learning, sharing models, or attacking
+past the experiment window:
+
+1. **Freeze** — `docker pause` on every experiment container + the attacker.
+2. **Thaw attacker** — it is `unpause`d and aracne is `pkill`ed so the static
+   attack device is idle and reusable for the next run; experiment containers
+   stay **paused** (frozen state preserved for forensics).
+3. **Collect** — `collect_results` runs right away (`docker cp` works on paused
+   containers; SLIPS logs prefer the live bind mounts).
+4. **Archive** — every frozen container is exported to
+   `<result_dir>/archives/<name>.tar.gz` (+ `index.json`) so the exact
+   end-of-run filesystem is stored with the results for later forensics.
+
+All three steps are opt-out per experiment via `experiment_def` (all default
+`true`): `freeze_on_finish`, `collect_on_finish`, `archive_on_finish`.
+`POST /api/envs/<id>/stop` unpauses before tearing the topology down, so a
+frozen run can always be dismantled cleanly.
+
+Experiment containers are discovered strictly per run: only the deployed
+topology's own containers (`scl-topology-<topology_id>-*`) are touched, never
+the SCL platform or other stacks that happen to be running.
+
 ## Notes / roadmap
 
 - The run lifecycle (deploy → ready → baseline → attack → monitor → finished)

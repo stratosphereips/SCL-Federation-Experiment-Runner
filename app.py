@@ -97,6 +97,12 @@ def normalize_experiment_def(exp):
         exp['action_limit'] = 100
     # Optional: catalog of profiles used for sweep bookkeeping (informational).
     exp.setdefault('profiles', {})
+    # End-of-run lifecycle (see run_experiment): at the end time mark the
+    # experiment containers are frozen immediately, so nothing keeps
+    # learning / sharing / attacking past the experiment window.
+    exp['freeze_on_finish'] = bool(exp.get('freeze_on_finish', True))
+    exp['collect_on_finish'] = bool(exp.get('collect_on_finish', True))
+    exp['archive_on_finish'] = bool(exp.get('archive_on_finish', True))
     return exp
 
 
@@ -269,8 +275,19 @@ def is_managed(name):
     return not name.startswith(IGNORED_PREFIXES)
 
 
-def discover_experiment_containers():
-    return [n for n in running_containers() if is_managed(n)]
+def discover_experiment_containers(topology_id=None):
+    """Containers belonging to the deployed topology instance.
+
+    The topology plugin deploys every service as
+    ``scl-topology-<topology_id>-<service>``; scoping to that prefix keeps
+    unrelated containers (SCL platform, other experiments, legacy stacks)
+    out of this run even when several are up at the same time.
+    """
+    names = [n for n in running_containers() if is_managed(n)]
+    if topology_id is None:
+        return names
+    prefix = f'scl-topology-{topology_id}-'
+    return [n for n in names if n == prefix.rstrip('-') or n.startswith(prefix)]
 
 
 def inspect_networks(container):
@@ -428,7 +445,7 @@ def run_experiment(env_id):
         if stop.is_set():
             raise RuntimeError('stopped during deploy')
 
-        env['containers'] = discover_experiment_containers()
+        env['containers'] = discover_experiment_containers(env['topology_id'])
         topology = fetch_topology(env['topology_id']) or {}
         env['pivot'] = find_pivot(env['containers'], topology)
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
@@ -480,6 +497,40 @@ def run_experiment(env_id):
 
         if stop.is_set():
             raise RuntimeError('stopped by user')
+
+        # ── end time mark: freeze everything immediately ──
+        # No more local training, model sharing, or attacking past this
+        # point; docker pause freezes the kernel scheduling of all
+        # experiment processes without touching their state.
+        frozen = []
+        if _def_flag(env, 'freeze_on_finish'):
+            targets = list(env.get('containers') or [])
+            if docker_ok(['inspect', ATTN_CONTAINER]):
+                targets.append(ATTN_CONTAINER)
+            frozen = pause_containers(targets)
+            _record_event(env, 'frozen',
+                          f'frozen at end mark: {len(frozen)} containers paused')
+
+        # attacker returns to idle for future runs: unpause, stop any aracne
+        if ATTN_CONTAINER in frozen:
+            unpause_containers([ATTN_CONTAINER])
+            docker(['exec', ATTN_CONTAINER, 'pkill', '-f', 'python -m aracne'])
+
+        if _def_flag(env, 'collect_on_finish'):
+            try:
+                collect_results(env)  # docker cp works on paused containers
+            except Exception as exc:  # noqa: BLE001
+                _record_event(env, 'error', f'collect on finish failed: {exc}')
+
+        if _def_flag(env, 'archive_on_finish'):
+            try:
+                base = env.get('result_dir') or os.path.join(
+                    RESULTS_DIR, env.get('run_id') or env['id'])
+                archive_frozen_containers(env, base)
+                _record_event(env, 'archived', 'frozen containers exported')
+            except Exception as exc:  # noqa: BLE001
+                _record_event(env, 'error', f'archive on finish failed: {exc}')
+
         _set(env, status='finished', phase='finished', ended_at=now_iso())
     except Exception as exc:  # noqa: BLE001
         try:
@@ -649,8 +700,62 @@ def make_visualizer(env):
                           events=env.get('events') or [], anchor=anchor)
 
 
+# --------------------------------------------------------------------------- #
+# end-of-run lifecycle: freeze / archive
+# --------------------------------------------------------------------------- #
+def _def_flag(env, key, default=True):
+    """experiment_def flag with a default (older persisted envs lack new keys)."""
+    try:
+        return bool((env.get('experiment_def') or {}).get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def pause_containers(names):
+    """docker pause: instant freeze — no learning/sharing/attacking past this point."""
+    frozen = []
+    for name in names:
+        if docker(['pause', name]).returncode == 0:
+            frozen.append(name)
+    return frozen
+
+
+def unpause_containers(names):
+    """docker unpause (idempotent): needed before stopping/tearing down later."""
+    for name in names:
+        docker(['unpause', name])
+
+
+def archive_frozen_containers(env, dest):
+    """Export each frozen container's filesystem as .tar.gz next to the results.
+
+    Forensics snapshot of the exact end-of-run state; docker export works on
+    paused containers (pure filesystem read, processes stay frozen).
+    """
+    adir = os.path.join(dest, 'archives')
+    os.makedirs(adir, exist_ok=True)
+    index = []
+    for name in env.get('containers') or []:
+        out_path = os.path.join(adir, f'{name}.tar.gz')
+        try:
+            proc = subprocess.Popen(
+                f"docker export {name} | gzip -1 > '{out_path}'",
+                shell=True,
+            )
+            rc = proc.wait()
+            if rc == 0 and os.path.exists(out_path):
+                index.append({'container': name, 'archive': os.path.relpath(out_path, dest),
+                              'bytes': os.path.getsize(out_path)})
+                continue
+        except OSError:
+            pass
+        index.append({'container': name, 'archive': None, 'error': 'export failed'})
+    with open(os.path.join(adir, 'index.json'), 'w') as fh:
+        json.dump(index, fh, indent=2)
+    return index
+
+
 def collect_results(env):
-    """Freeze + copy results into a per-env result dir (design.md layout)."""
     run_id = env.get('run_id') or env['id']
     dest = os.path.join(RESULTS_DIR, run_id)
     os.makedirs(os.path.join(dest, 'manifest'), exist_ok=True)
@@ -698,15 +803,19 @@ def collect_results(env):
                          ('/var/log/slips_output', 'output')]:
             if docker(['cp', f'{peer}:{src}', os.path.join(pdir, rel)]).returncode == 0:
                 collected.append(f'{peer}:{src}')
-    # aracne logs from the attacker
+    # aracne logs from the attacker (exec when running; docker cp when paused)
     aracne = os.path.join(dest, 'aracne')
     os.makedirs(aracne, exist_ok=True)
     for name in ('aracne_output.log', 'context.log', 'agent.log'):
+        out_path = os.path.join(aracne, name)
         res = docker(['exec', ATTN_CONTAINER, 'sh', '-c',
                       f'cat /opt/aracne/logs/{name} 2>/dev/null'])
         if res.returncode == 0 and res.stdout:
-            with open(os.path.join(aracne, name), 'w') as fh:
+            with open(out_path, 'w') as fh:
                 fh.write(res.stdout)
+            continue
+        # paused/frozen attacker: filesystem reads still work via docker cp
+        docker(['cp', f'{ATTN_CONTAINER}:/opt/aracne/logs/{name}', out_path])
 
     env['result_dir'] = dest
     save_env(env)
@@ -837,6 +946,8 @@ class RunnerHandler(BaseHTTPRequestHandler):
                     stop = ACTIVE.get(env_id, {}).get('stop')
                 if stop is not None:
                     stop.set()  # abort the active run thread
+                # a finished run keeps its containers frozen: thaw before teardown
+                unpause_containers(env.get('containers') or [])
                 topo_stop(env['topology_id'])
                 _set(env, status='stopped', phase=None, ended_at=now_iso())
                 self.send_json(200, {'env': status_of(load_env(env_id))})
