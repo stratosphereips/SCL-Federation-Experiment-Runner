@@ -1,0 +1,66 @@
+# Experiment Runner — Testing
+
+How to test the plugin (its own code + the dockers it bakes) without modifying
+SCL itself. Run these from either plugin repo.
+
+## 0. Quick plugin test suites (no Docker, hermetic)
+
+```bash
+# Runner: in-process HTTP server vs throwaway dir, docker/topology mocked
+cd SCL-Federation-Experiment-Runner
+python3 -m pytest tests/ -q            # 23 tests
+
+# Topology: backend/server/UI unit tests, docker mocked
+cd scl-network-topology-plugin
+python3 -m pytest tests/test_backend.py tests/test_server.py tests/test_ui.py -q   # 43 tests
+```
+
+These never touch real Docker, `/app/data`, or the live topology API.
+
+## 1. Validate all baked dockers are valid
+
+The topology plugin bakes three images. Build (or rebuild) each to prove the
+Dockerfiles parse and produce a working runtime.
+
+```bash
+# Static attacker (defined IN the topology repo — the new option)
+cd scl-network-topology-plugin
+docker build -f attacker/Dockerfile -t federation_network-attacker:latest attacker/
+
+# Service + SLIPS (from the mounted build source)
+FEDERATION_BUILD_SOURCES=/path/to/thesis_project docker compose -f docker-compose.yml up -d --build
+# or hit the plugin API: curl -X POST http://127.0.0.1:9002/api/images/build
+docker images | grep federation_network-   # all three present
+```
+
+Smoke-test the static attacker image:
+
+```bash
+docker run --rm --cap-add NET_RAW --cap-add NET_ADMIN \
+  -e TARGET_SUBNET=10.77.1.0/24 federation_network-attacker:latest \
+  sh -c 'sleep 2; head -3 /var/log/static_attacker/nmap_*.log'
+# expect the "[static-attacker] ... scanning ..." header, then nmap output
+```
+
+## 2. Manual full experiment (with SCL, plugin-side)
+
+1. Start SCL + both plugins (see READMEs). Build the images (`#1` above).
+2. **Topology plugin** UI: author a topology with ≥1 SLIPS peer, the Aracne
+   pivot (`attacker_pivot`), and one **Static attacker** node on a network. Save.
+3. **Runner plugin** UI:
+   - fields: name, baseline/attack/monitor minutes, `aracne` on, `action_limit`
+   - **Create + start**.
+4. Watch in real time:
+   - **Metrics** table (CPU/mem per container) and **Status** badge/phases.
+   - **Visuals** panel: 8 charts refresh every ~3 s; the timeline shows
+     lifecycle events (device started, phase, Aracne start/restart).
+   - **Lifecycle events** log.
+   - **Logs** (Aracne) tail.
+5. On the host, logs are being written live:
+   `ls -l /var/lib/scl-experiments/<experiment>/<peer>/slips /var/lib/scl-experiments/<experiment>/<peer>/slips_output`
+6. Finish: **Collect** writes the result dir; **Stop** aborts the run.
+
+Expected: device states flip `deploying → running(baseline→attack→monitor) →
+finished`; visuals populate as windows/merges appear; Aracne restarts (if they
+happen) appear in the lifecycle log + timeline; the mounted host dirs fill in
+real time.

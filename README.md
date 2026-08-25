@@ -12,9 +12,13 @@ SIGINT shutdown, iframe-proxied UI with relative paths).
 
 [plugins-doc]: https://github.com/stratosphereips/stratocyberlab/blob/main/docs/plugins.md
 
-## What it does
+## Documentation
 
-- **`env`** = one experiment: a saved topology (from the topology plugin) + an
+- `docs/architecture.md` — metrics/visuals loop, UI wiring, and log bind-mounting.
+- `docs/TESTING.md` — how to test the plugin + validate all baked dockers + a
+  manual full-experiment runbook.
+
+## What it does- **`env`** = one experiment: a saved topology (from the topology plugin) + an
   experiment definition (baseline / attack / monitor minutes, Aracne flags).
 - Deploys the topology **via the topology plugin's HTTP API** (the pivot is part
   of the topology already — the runner does not create it).
