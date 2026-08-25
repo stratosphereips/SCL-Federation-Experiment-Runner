@@ -12,7 +12,7 @@ live logs without loading everything and keeps re-rendering cheap.
 
 import re
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -29,8 +29,11 @@ CHART_TYPES = [
     "timeline",
     "local_training",
     "merged_training",
+    "combined_training",
+    "testing_evolution",
     "cumulative_labels",
     "cumulative_accuracy",
+    "merging_distances",
 ]
 
 
@@ -200,20 +203,87 @@ class FederatedMetricsParser:
             entries.append(current)
         return entries
 
+    def parse_local_head_train(self):
+        return self._parse_train("local_head_train.log")
+
+    def parse_local_test(self):
+        events = []
+        header_re = re.compile(r"---\s+New local model\s+\((\w+)_(\d+)\)\s+---")
+        flow_re = re.compile(
+            r"flows=(\d+)\s+\|\s+GT\(Mal/Ben\):\s+(\d+)/(\d+)\s+\|\s+Pred\(Mal/Ben\):\s+(\d+)/(\d+)\s+\|"
+            r"\s+TP/FP/TN/FN:\s+(\d+)/(\d+)/(\d+)/(\d+)\s+\|\s+Acc=([\d.]+)")
+        current = None
+        flows = []
+        for line in self._read_last("local_test.log"):
+            h = header_re.match(line)
+            if h:
+                if current is not None:
+                    current["flows"] = flows
+                    events.append(current)
+                current = {"window_type": h.group(1), "window_num": int(h.group(2)), "flows": []}
+                flows = []
+                continue
+            fl = flow_re.match(line)
+            if fl and current is not None:
+                flows.append({
+                    "flows": int(fl.group(1)), "gt_mal": int(fl.group(2)),
+                    "gt_ben": int(fl.group(3)), "pred_mal": int(fl.group(4)),
+                    "pred_ben": int(fl.group(5)), "tp": int(fl.group(6)),
+                    "fp": int(fl.group(7)), "tn": int(fl.group(8)),
+                    "fn": int(fl.group(9)), "acc": float(fl.group(10)),
+                })
+        if current is not None:
+            current["flows"] = flows
+            events.append(current)
+        return events
+
+    def parse_merging_data(self):
+        data = []
+        header_re = re.compile(r"---\s+merge_(\d+)\s+\|\s+(\d+)\s+peers\s+---")
+        peer_re = re.compile(r"peer=([\w-]+)\s+\|\s+L2_dist=([\d.]+)\s+\|\s+L2_norm=([\d.]+)")
+        current = None
+        for line in self._read_last("merging_data.log"):
+            h = header_re.match(line)
+            if h:
+                if current is not None:
+                    data.append(current)
+                current = {"merge_num": int(h.group(1)), "num_peers": int(h.group(2)), "peers": []}
+                continue
+            p = peer_re.match(line)
+            if p and current is not None:
+                current["peers"].append({"peer": p.group(1), "l2_dist": float(p.group(2))})
+        if current is not None:
+            data.append(current)
+        return data
+
 
 # --------------------------------------------------------------------------- #
 # Visualizer: summary + PNG rendering
 # --------------------------------------------------------------------------- #
 class Visualizer:
-    def __init__(self, experiment, peers, experiments_root):
+    def __init__(self, experiment, peers, experiments_root, events=None, anchor=None):
         self.experiment = experiment
         self.peers = list(peers) if peers else []
         self.experiments_root = Path(experiments_root)
         self.base = self.experiments_root / experiment
+        self.events = list(events or [])
+        self.anchor = anchor
         self.parsers = {}
         for peer in self.peers:
             peer_base = self.base / peer / "slips_output" / "output"
             self.parsers[peer] = FederatedMetricsParser(peer_base)
+
+    def _ev_elapsed(self, ev):
+        """Minutes between the experiment anchor and a lifecycle event."""
+        if not self.anchor:
+            return None
+        try:
+            ts = datetime.fromisoformat(ev.get("ts", ""))
+        except (ValueError, TypeError):
+            return None
+        if ts.tzinfo is None and self.anchor and self.anchor.tzinfo is not None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return (ts - self.anchor).total_seconds() / 60.0
 
     def exists(self):
         return any(self.base.joinpath(p, "slips_output").is_dir() for p in self.peers)
@@ -250,7 +320,8 @@ class Visualizer:
 
     def summary(self):
         out = {"experiment": self.experiment, "base": str(self.base),
-               "charts": CHART_TYPES, "log_dir_exists": self.exists(), "peers": {}}
+               "charts": CHART_TYPES, "log_dir_exists": self.exists(),
+               "events": self.events, "peers": {}}
         for peer, parser in self.parsers.items():
             timeline = parser.parse_timeline()
             local = parser.parse_local_train()
@@ -295,10 +366,16 @@ class Visualizer:
             return self._render(self._plot_train(peers, "local"))
         if name == "merged_training":
             return self._render(self._plot_train(peers, "merged"))
+        if name == "combined_training":
+            return self._render(self._plot_combined_training(peers[0] if peers else None))
+        if name == "testing_evolution":
+            return self._render(self._plot_testing_evolution(peers[0] if peers else None))
         if name == "cumulative_labels":
             return self._render(self._plot_cumulative_labels(peers))
         if name == "cumulative_accuracy":
             return self._render(self._plot_cumulative_accuracy(peers))
+        if name == "merging_distances":
+            return self._render(self._plot_merging_distances(peers[0] if peers else None))
         return None
 
     def _plot_timeline(self):
@@ -343,6 +420,22 @@ class Visualizer:
             ax.set_yticks([0, 1]); ax.set_yticklabels(["T/M", "A"], fontsize=7)
             ax.set_ylim(-0.5, 1.8)
             ax.grid(True, alpha=0.3, axis="x")
+        seen = set()
+        for ev in self.events:
+            m = self._ev_elapsed(ev)
+            if m is None or m < 0:
+                continue
+            et = ev.get("type")
+            color = {"device_start": "darkgreen", "aracne_start": "tab:blue",
+                     "aracne_restart": "red", "phase": "darkorange"}.get(et, "gray")
+            ls = "--" if et == "phase" else ":"
+            for ax in axes:
+                ax.axvline(m, color=color, linestyle=ls, linewidth=1.2, alpha=0.8)
+            key = et if et != "phase" else f"phase-{ev.get('msg')}"
+            if key not in seen:
+                seen.add(key)
+                axes[0].axvline(m, color=color, linestyle=ls, linewidth=1.2, alpha=0.8,
+                                label=ev.get("msg") or et)
         axes[0].legend(loc="upper left", fontsize=7)
         axes[-1].set_xlabel("Time (minutes from experiment start)", fontsize=11)
         fig.suptitle(f"Training Timeline — {self.experiment}", fontsize=13, fontweight="bold")
@@ -447,6 +540,118 @@ class Visualizer:
         ax.set_title(f"Cumulative Accuracy / F1 (local) — {self.experiment}")
         ax.set_ylim(0, 1.15)
         ax.legend(loc="lower left", fontsize=8)
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        return fig
+
+    def _plot_combined_training(self, peer):
+        if not peer or peer not in self.parsers:
+            return plt.subplots()[0]
+        p = self.parsers[peer]
+        srcs = [
+            ("local full", p.parse_local_train(), "tab:red"),
+            ("local head", p.parse_local_head_train(), "darkorange"),
+            ("merged head", p.parse_merged_train(), "teal"),
+        ]
+        fig, axm = plt.subplots(figsize=(14, 7))
+        axl = axm.twinx()
+        x = 0
+        kept = False
+        for label, ev, color in srcs:
+            valid = [e for e in ev if e["final_loss"] is not None and e["epochs"]]
+            if not valid:
+                continue
+            kept = True
+            for e in valid:
+                ep = e["epochs"]
+                xs = list(range(x, x + len(ep)))
+                axl.plot(xs, [q["loss"] for q in ep], "o-", color=color, linewidth=1.2)
+                axm.plot(xs, [q["acc"] for q in ep], "o-", color=color, linewidth=1.2,
+                         label=label)
+                x += len(ep)
+        if not kept:
+            plt.close(fig)
+            return fig
+        axm.set_ylabel("Accuracy", fontsize=11)
+        axl.set_ylabel("Loss (red/orange/teal)", fontsize=11)
+        axm.set_xlabel("Step (local full → local head → merged head)")
+        axm.legend(loc="upper right", fontsize=8)
+        axm.set_title(f"Combined Training (federation effect) — {peer} / {self.experiment}")
+        axm.set_ylim(0, 1.15)
+        fig.tight_layout()
+        return fig
+
+    def _plot_testing_evolution(self, peer):
+        if not peer or peer not in self.parsers:
+            return plt.subplots()[0]
+        p = self.parsers[peer]
+        models = p.parse_local_test()
+        fig, ax = plt.subplots(figsize=(13, 6))
+        all_x, all_acc, all_f1 = [], [], []
+        offset = 0
+        kept = False
+        for m in models:
+            flows = m["flows"]
+            if not flows:
+                continue
+            for f in flows:
+                all_x.append(f["flows"] + offset)
+                all_acc.append(f["acc"])
+                all_f1.append(self._f1(f["tp"], f["fp"], f["fn"]) or np.nan)
+            offset = all_x[-1]
+            kept = True
+        if not kept:
+            plt.close(fig)
+            return fig
+        from numpy import array
+        x = array(all_x)
+        for vals, style, color, label in [
+            (all_acc, "o-", "tab:green", "Accuracy"),
+            (all_f1, "s--", "tab:blue", "F1"),
+        ]:
+            arr = array([np.nan if v is None else v for v in vals])
+            mask = ~np.isnan(arr)
+            if mask.any():
+                ax.plot(x[mask], arr[mask], style, color=color, linewidth=2,
+                        markersize=4, label=label)
+        ax.set_xlabel("Cumulative Flows Tested")
+        ax.set_ylabel("Score")
+        ax.set_title(f"Local Testing Evolution — {peer} / {self.experiment}")
+        ax.set_ylim(0, 1.15)
+        ax.legend(loc="lower left", fontsize=8)
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        return fig
+
+    def _plot_merging_distances(self, peer):
+        if not peer or peer not in self.parsers:
+            return plt.subplots()[0]
+        merges = self.parsers[peer].parse_merging_data()
+        fig, ax = plt.subplots(figsize=(13, 6))
+        unique = []
+        colors = ["#FF6B6B", "#4ECDC4", "#45B7D1"]
+        entries = [(m["merge_num"], pt["peer"], pt["l2_dist"])
+                   for m in merges for pt in m["peers"]]
+        if not entries:
+            plt.close(fig)
+            return fig
+        for pt in entries:
+            if pt[1] not in unique:
+                unique.append(pt[1])
+        peer_colors = {p: colors[i % len(colors)] for i, p in enumerate(unique)}
+        for p in unique:
+            xs = [e[0] for e in entries if e[1] == p]
+            ys = [e[2] for e in entries if e[1] == p]
+            ax.scatter(xs, ys, c=peer_colors[p], s=70, edgecolors="black",
+                       linewidths=0.8, label=f"Peer: {p}")
+            if len(xs) >= 2:
+                k = np.polyfit(xs, ys, 1)
+                ax.plot([min(xs) - .5, max(xs) + .5], np.polyval(k, [min(xs) - .5, max(xs) + .5]),
+                        color=peer_colors[p], linestyle="--", linewidth=1.5, alpha=0.7)
+        ax.set_xlabel("Merge number")
+        ax.set_ylabel("L2 distance")
+        ax.set_title(f"Peer L2 Distances During Merging — {peer} / {self.experiment}")
+        ax.legend(loc="upper left", fontsize=8)
         ax.grid(True, alpha=0.3)
         fig.tight_layout()
         return fig

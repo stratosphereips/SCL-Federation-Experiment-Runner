@@ -143,10 +143,23 @@ by the API, so the dashboard shows them live:
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/envs/<id>/visuals` | JSON summary: per-peer trains/merges/alerts, last loss/acc/F1/FPR, cumulative mal/ben labels |
-| `GET /api/envs/<id>/visuals/<chart>.png` | rendered chart (`timeline`, `local_training`, `merged_training`, `cumulative_labels`, `cumulative_accuracy`); optional `?peer=<name>` |
+| `GET /api/envs/<id>/visuals` | JSON summary: per-peer trains/merges/alerts, last loss/acc/F1/FPR, cumulative mal/ben labels + **lifecycle events** (device start / phase / aracne start & restart) |
+| `GET /api/envs/<id>/visuals/<chart>.png` | rendered chart (`timeline`, `local_training`, `merged_training`, `combined_training`, `testing_evolution`, `cumulative_labels`, `cumulative_accuracy`, `merging_distances`); optional `?peer=<name>` |
 
-The control plane needs `numpy` + `matplotlib` (already in its `Dockerfile`).
+The timeline overlays runner-tracked **lifecycle events** (which device started,
+phase changes, Aracne start + auto-restarts) so you can see the run unfold in
+the UI. The control plane needs `numpy` + `matplotlib` (already in its
+`Dockerfile`).
+
+## Attack model
+
+Attack work is split across two device types:
+
+- **Aracne pivot** (`attacker_pivot` node) — LLM-driven attacks; the plugin runs
+  Aracne against it.
+- **Static attacker** (`role: attacker` node, part of the topology) — deterministic
+  `nmap -sS -A` + brute-forcing over the network subnet every 5 minutes. The old
+  ad-hoc nmap/ssh attack loop inside the Aracne peer was removed.
 
 ## Notes / roadmap
 

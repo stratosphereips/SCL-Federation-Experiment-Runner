@@ -381,6 +381,33 @@ def wait_ready(env, containers, topology, stop):
     return False
 
 
+def _record_event(env, etype, msg, peer=None):
+    env.setdefault('events', [])
+    env['events'].append({'ts': now_iso(), 'type': etype, 'msg': msg, 'peer': peer})
+    save_env(env)
+
+
+def _aracne_running():
+    res = docker(['exec', ATTN_CONTAINER, 'sh', '-c',
+                  'pgrep -f "python -m aracne" >/dev/null 2>&1 && echo yes || echo no'])
+    return res.returncode == 0 and res.stdout.strip() == 'yes'
+
+
+def _monitor_aracne_restarts(env_id, stop, done):
+    seen = _aracne_running()
+    was_down = False
+    while not stop.is_set() and not done.is_set():
+        time.sleep(20)
+        running = _aracne_running()
+        if seen and not running:
+            was_down = True
+        if was_down and running:
+            env = load_env(env_id) or {}
+            _record_event(env, 'aracne_restart', 'Aracne restarted')
+            was_down = False
+        seen = running
+
+
 def run_experiment(env_id):
     env = load_env(env_id)
     stop = None
@@ -405,7 +432,10 @@ def run_experiment(env_id):
         topology = fetch_topology(env['topology_id']) or {}
         env['pivot'] = find_pivot(env['containers'], topology)
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
+        env.setdefault('events', [])
         save_env(env)
+        for peer in env['peers']:
+            _record_event(env, 'device_start', f'{peer} started', peer=peer)
 
         # attach the static attacker to the pivot over a secondary small network
         ensure_attacker_running()
@@ -423,18 +453,29 @@ def run_experiment(env_id):
         # baseline
         if not stop.is_set():
             _set(env, status='running', phase='baseline', phase_started=now_iso())
+            _record_event(env, 'phase', 'baseline')
             _sleep_phase(env, baseline, stop)
 
-        # attack: background + Aracne from the static attacker
+        # attack: Aracne (LLM via pivot) only; the deterministic nmap brute-force
+        # is done by the separate "static attacker" device in the topology.
         if not stop.is_set():
             _set(env, phase='attack', phase_started=now_iso())
-            start_background_attacks(env)
+            _record_event(env, 'phase', 'attack')
             start_aracne(env)
-            _sleep_phase(env, attack, stop)
+            _record_event(env, 'aracne_start', 'Aracne started')
+            if attack > 0:
+                done = threading.Event()
+                threading.Thread(target=_monitor_aracne_restarts,
+                                 args=(env_id, stop, done), daemon=True).start()
+                _sleep_phase(env, attack, stop)
+                done.set()
+            else:
+                _sleep_phase(env, attack, stop)
 
         # post-attack monitor
         if not stop.is_set():
             _set(env, phase='monitor', phase_started=now_iso())
+            _record_event(env, 'phase', 'monitor')
             _sleep_phase(env, monitor, stop)
 
         if stop.is_set():
@@ -463,20 +504,10 @@ def _sleep_phase(env, seconds, stop):
 
 
 def start_background_attacks(env):
-    # reliable alert generators sourced from the pivot (same attacker IP)
-    peers = [p for p in env['peers'] if p]
-    if not peers:
-        return
-    targets = ' '.join(peers)
-    attacker_exec(
-        f'while true; do for t in {targets}; do nmap -sT -p 1-100 $t 2>/dev/null; done; sleep 15; done',
-        detach=True,
-    )
-    attacker_exec(
-        f'while true; do for t in {targets}; do ssh -o StrictHostKeyChecking=no '
-        f'-o ConnectTimeout=2 -o BatchMode=yes root@$t "id" 2>/dev/null; done; sleep 15; done',
-        detach=True,
-    )
+    # REMOVED: deterministic nmap/ssh brute-force moved to the separate
+    # "static attacker" device in the topology (runs nmap -sS -A every 5 min).
+    # Kept as a no-op for upgrade safety; callers no longer invoke it.
+    return
 
 
 def start_aracne(env):
@@ -607,8 +638,15 @@ def make_visualizer(env):
     peers = env.get('peers') or []
     if not peers:
         peers = [f'slips-{i}' for i in (1, 2, 3)]
+    anchor = None
+    if env.get('started_at'):
+        try:
+            anchor = datetime.fromisoformat(env['started_at'])
+        except (TypeError, ValueError):
+            anchor = None
     return viz.Visualizer(slugify(env.get('name') or env.get('topology_id') or 'experiment'),
-                          peers, EXPERIMENTS_ROOT)
+                          peers, EXPERIMENTS_ROOT,
+                          events=env.get('events') or [], anchor=anchor)
 
 
 def collect_results(env):
@@ -942,9 +980,14 @@ INDEX_HTML = r"""<!doctype html>
       <figure><img id="v-timeline" alt="timeline"></figure>
       <figure><img id="v-local_training" alt="local training"></figure>
       <figure><img id="v-merged_training" alt="merged training"></figure>
+      <figure><img id="v-combined_training" alt="combined training"></figure>
+      <figure><img id="v-testing_evolution" alt="testing evolution"></figure>
       <figure><img id="v-cumulative_labels" alt="cumulative labels"></figure>
       <figure><img id="v-cumulative_accuracy" alt="cumulative accuracy"></figure>
+      <figure><img id="v-merging_distances" alt="merging distances"></figure>
     </div>
+    <h4>Lifecycle events</h4>
+    <pre id="events" style="max-height:180px"></pre>
     <h4 id="logTitle">Aracne / pivot log</h4>
     <pre id="log"></pre>
   </div>
@@ -1022,8 +1065,12 @@ INDEX_HTML = r"""<!doctype html>
           `cum=${m.cumulative_mal}mal/${m.cumulative_ben}ben<br>`;
       }
       $('#visuals-summary').innerHTML = ss || '<i>no live logs yet</i>';
+      $('#events').textContent = (vs.events || [])
+        .map(e => `${(e.ts||'').slice(11,19)} [${e.type}] ${e.msg}${e.peer ? ' (' + e.peer + ')' : ''}`)
+        .join('\n');
       const t = Date.now();
-      ['timeline', 'local_training', 'merged_training', 'cumulative_labels', 'cumulative_accuracy']
+      ['timeline', 'local_training', 'merged_training', 'combined_training',
+       'testing_evolution', 'cumulative_labels', 'cumulative_accuracy', 'merging_distances']
         .forEach(n => { $('#v-' + n).src = 'api/envs/' + id + '/visuals/' + n + '.png?_=' + t; });
     } catch (e) {
       $('#visuals-summary').textContent = 'visuals unavailable: ' + e.message;
