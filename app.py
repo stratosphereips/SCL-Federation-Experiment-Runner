@@ -103,6 +103,12 @@ def normalize_experiment_def(exp):
     exp['freeze_on_finish'] = bool(exp.get('freeze_on_finish', True))
     exp['collect_on_finish'] = bool(exp.get('collect_on_finish', True))
     exp['archive_on_finish'] = bool(exp.get('archive_on_finish', True))
+    # free the containers' RAM once archived (they stay startable via
+    # docker start; volumes/bind mounts are untouched on the host).
+    exp['stop_on_finish'] = bool(exp.get('stop_on_finish', True))
+    # opt-in: remove the stopped containers as well (archives remain, so the
+    # end state is still recoverable; volumes are still NOT touched).
+    exp['remove_on_finish'] = bool(exp.get('remove_on_finish', False))
     return exp
 
 
@@ -550,6 +556,24 @@ def run_experiment(env_id):
             except Exception as exc:  # noqa: BLE001
                 _record_event(env, 'error', f'archive on finish failed: {exc}')
 
+        # free the RAM: stop the (frozen) containers once results+archives
+        # are safe. They remain startable via docker start; mounts/volumes
+        # on the host are untouched. Optional: remove them as well.
+        if _def_flag(env, 'stop_on_finish'):
+            try:
+                stopped = stop_containers(list(env.get('containers') or []))
+                _record_event(env, 'stopped',
+                              f'stopped at end mark: {len(stopped)} containers')
+            except Exception as exc:  # noqa: BLE001
+                _record_event(env, 'error', f'stop on finish failed: {exc}')
+        if _def_flag(env, 'remove_on_finish'):
+            try:
+                removed = remove_containers(list(env.get('containers') or []))
+                _record_event(env, 'removed',
+                              f'removed at end mark: {len(removed)} containers')
+            except Exception as exc:  # noqa: BLE001
+                _record_event(env, 'error', f'remove on finish failed: {exc}')
+
         _set(env, status='finished', phase='finished', ended_at=now_iso())
     except Exception as exc:  # noqa: BLE001
         try:
@@ -751,6 +775,29 @@ def unpause_containers(names):
     """docker unpause (idempotent): needed before stopping/tearing down later."""
     for name in names:
         docker(['unpause', name])
+
+
+def stop_containers(names):
+    """unpause + docker stop: frees the containers' RAM while keeping them
+    (and their filesystem state) startable again via `docker start`.
+    Host bind mounts / volumes are not touched by stopping."""
+    stopped = []
+    for name in names:
+        docker(['unpause', name])
+        if docker(['stop', '-t', '2', name]).returncode == 0:
+            stopped.append(name)
+    return stopped
+
+
+def remove_containers(names):
+    """docker rm (WITHOUT -v): removes the stopped containers. Volumes and
+    host bind mounts survive; the end state stays recoverable from the
+    exported <name>.tar.gz archives."""
+    removed = []
+    for name in names:
+        if docker(['rm', name]).returncode == 0:
+            removed.append(name)
+    return removed
 
 
 def archive_frozen_containers(env, dest):

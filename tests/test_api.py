@@ -356,12 +356,18 @@ def test_normalize_experiment_def_lifecycle_defaults():
     assert d["freeze_on_finish"] is True
     assert d["collect_on_finish"] is True
     assert d["archive_on_finish"] is True
+    assert d["stop_on_finish"] is True      # free RAM by default
+    assert d["remove_on_finish"] is False   # keep containers startable
     d2 = app.normalize_experiment_def({"freeze_on_finish": False,
                                        "collect_on_finish": False,
-                                       "archive_on_finish": False})
+                                       "archive_on_finish": False,
+                                       "stop_on_finish": False,
+                                       "remove_on_finish": True})
     assert d2["freeze_on_finish"] is False
     assert d2["collect_on_finish"] is False
     assert d2["archive_on_finish"] is False
+    assert d2["stop_on_finish"] is False
+    assert d2["remove_on_finish"] is True
 
 
 def test_def_flag_defaults_for_legacy_envs():
@@ -476,13 +482,86 @@ def test_finish_freezes_collects_and_archives_by_default(server, topo):
                  lambda env: order.append(("collect", env["id"])))
     topo.setattr(app, "archive_frozen_containers",
                  lambda env, dest: order.append(("archive", dest)) or [])
+    topo.setattr(app, "stop_containers",
+                 lambda names: order.append(("stop", list(names))) or names)
     topo.setattr(app, "docker_ok", lambda args: False)  # no attacker to freeze
 
     final = _drive_run_to_end(server, topo, {
         "baseline_minutes": 0, "attack_minutes": 0, "monitor_minutes": 0})
     assert final["status"] == "finished"
     kinds = [k for k, _ in order]
-    assert kinds == ["pause", "collect", "archive"]
+    assert kinds == ["pause", "collect", "archive", "stop"]
+
+
+def test_finish_keeps_containers_unless_remove_flag(server, topo):
+    # remove_on_finish defaults to False -> containers stopped, not removed.
+    calls = []
+    topo.setattr(app, "pause_containers",
+                 lambda names: calls.append(("pause", list(names))) or [])
+    topo.setattr(app, "unpause_containers", lambda names: None)
+    topo.setattr(app, "collect_results", lambda env: None)
+    topo.setattr(app, "archive_frozen_containers", lambda env, dest: [] or [])
+    topo.setattr(app, "stop_containers",
+                 lambda names: calls.append(("stop", list(names))) or names)
+    topo.setattr(app, "remove_containers",
+                 lambda names: calls.append(("remove", list(names))) or [])
+    topo.setattr(app, "docker_ok", lambda args: False)
+
+    final = _drive_run_to_end(server, topo, {
+        "baseline_minutes": 0, "attack_minutes": 0, "monitor_minutes": 0})
+    assert final["status"] == "finished"
+    assert ("stop", []) in calls
+    assert not any(k == "remove" for k, _ in calls)
+
+
+def test_finish_remove_when_flagged(server, topo):
+    calls = []
+    topo.setattr(app, "pause_containers",
+                 lambda names: calls.append(("pause", list(names))) or [])
+    topo.setattr(app, "unpause_containers", lambda names: None)
+    topo.setattr(app, "collect_results", lambda env: None)
+    topo.setattr(app, "archive_frozen_containers", lambda env, dest: [] or [])
+    topo.setattr(app, "stop_containers",
+                 lambda names: calls.append(("stop", list(names))) or names)
+    topo.setattr(app, "remove_containers",
+                 lambda names: calls.append(("remove", list(names))) or [])
+    topo.setattr(app, "docker_ok", lambda args: False)
+
+    final = _drive_run_to_end(server, topo, {
+        "baseline_minutes": 0, "attack_minutes": 0, "monitor_minutes": 0,
+        "remove_on_finish": True})
+    assert final["status"] == "finished"
+    assert ("stop", []) in calls
+    assert ("remove", []) in calls
+
+
+def _count_calls(calls, op):
+    return [c for c in calls if c[0] == op]
+
+
+def test_stop_containers_unpauses_before_stop(monkeypatch):
+    calls = []
+
+    def fake_docker(args, **kw):
+        calls.append(list(args))
+        return _docker_fake(1 if "gone" in args else 0)
+
+    monkeypatch.setattr(app, "docker", fake_docker)
+    assert app.stop_containers(["a", "gone"]) == ["a"]
+    assert calls == [["unpause", "a"], ["stop", "-t", "2", "a"],
+                     ["unpause", "gone"], ["stop", "-t", "2", "gone"]]
+
+
+def test_remove_containers_never_forces_volumes(monkeypatch):
+    calls = []
+
+    def fake_docker(args, **kw):
+        calls.append(list(args))
+        return _docker_fake(0)
+
+    monkeypatch.setattr(app, "docker", fake_docker)
+    assert app.remove_containers(["a", "b"]) == ["a", "b"]
+    assert calls == [["rm", "a"], ["rm", "b"]]  # no -v/--force: mounts survive
 
 
 def test_finish_lifecycle_disabled_by_flags(server, topo):

@@ -174,16 +174,27 @@ past the experiment window:
 
 1. **Freeze** — `docker pause` on every experiment container + the attacker.
 2. **Thaw attacker** — it is `unpause`d and aracne is `pkill`ed so the static
-   attack device is idle and reusable for the next run; experiment containers
-   stay **paused** (frozen state preserved for forensics).
+   attack device is idle and reusable for the next run.
 3. **Collect** — `collect_results` runs right away (`docker cp` works on paused
    containers; SLIPS logs prefer the live bind mounts).
 4. **Archive** — every frozen container is exported to
    `<result_dir>/archives/<name>.tar.gz` (+ `index.json`) so the exact
    end-of-run filesystem is stored with the results for later forensics.
+5. **Stop** — the containers are `docker stop`ped so their **RAM is freed**
+   (`docker pause` alone keeps it allocated). They stay **startable**: for a
+   later look, `docker start <name>` resumes each peer with its exact
+   end-of-run state. Host bind mounts and volumes (incl. the live SLIPS logs
+   under `EXPERIMENTS_ROOT`) are **never touched** — collection and later
+   forensics always read the intact host-side data.
 
-All three steps are opt-out per experiment via `experiment_def` (all default
-`true`): `freeze_on_finish`, `collect_on_finish`, `archive_on_finish`.
+Defaults (per experiment via `experiment_def`, all boolean):
+`freeze_on_finish=true`, `collect_on_finish=true`, `archive_on_finish=true`,
+`stop_on_finish=true`, `remove_on_finish=false`. With
+`remove_on_finish=true` the stopped containers are also `docker rm`'d
+(without `-v`, so volumes persist); the compressed archives still hold the
+full end-of-run filesystem and re-checks are possible by importing a
+snapshot with `docker import archives/<name>.tar.gz`.
+
 `POST /api/envs/<id>/stop` unpauses before tearing the topology down, so a
 frozen run can always be dismantled cleanly.
 
