@@ -655,9 +655,17 @@ def logs_for(container_name, tail=300):
 # --------------------------------------------------------------------------- #
 def bake_all():
     """Bake federation_network-* via the topology plugin + build the attacker."""
-    # federation_network-* (slips + service) from the mounted build sources
+    # federation_network-* (slips + service) from the mounted build sources.
+    # The topology plugin builds asynchronously: 202 + job_id, so poll it
+    # (9GB images take a while; use a generous timeout).
     status, payload = topo_request('POST', '/api/images/build', {}, timeout=120)
-    federation = payload if status == 200 else {'error': payload.get('error', status)}
+    if status == 202 and payload.get('job_id'):
+        state = poll_job(payload['job_id'], timeout=3600)
+        federation = {'job_id': payload['job_id'], 'state': state}
+        if state != 'completed':
+            federation['error'] = state
+    else:
+        federation = payload if status == 200 else {'error': payload.get('error', status)}
     # attacker image (predefined Dockerfile); ensure_attacker_running builds it.
     attacker_error = None
     try:

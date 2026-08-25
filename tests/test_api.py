@@ -292,6 +292,26 @@ def test_bake_build(server, topo):
     assert parsed["attacker"]["built"] is True
 
 
+def test_bake_build_async_topology_job(server, topo):
+    """topology /api/images/build is async (202 + job_id) -> runner polls it."""
+    topo.setattr(app, "docker", lambda *a, **k: _docker_fake())
+    topo.setattr(app, "topo_request",
+                 lambda m, p, b=None, timeout=30: (202, {"job_id": "job-42"}))
+    polled = []
+    topo.setattr(app, "poll_job",
+                 lambda job_id, timeout=30: polled.append((job_id, timeout)) or "completed")
+
+    status, parsed = server("POST", "/api/bake")
+    assert status == 200
+    assert parsed["federation"]["state"] == "completed"
+    assert parsed["federation"]["job_id"] == "job-42"
+    assert "error" not in parsed["federation"]
+    # failures surface as error = terminal state
+    topo.setattr(app, "poll_job", lambda job_id, timeout=30: "failed")
+    status, parsed = server("POST", "/api/bake")
+    assert parsed["federation"]["error"] == "failed"
+
+
 def test_unknown_endpoint_404(server):
     status, parsed = server("GET", "/api/nope")
     assert status == 404
