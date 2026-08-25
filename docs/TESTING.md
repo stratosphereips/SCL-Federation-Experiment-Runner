@@ -64,3 +64,24 @@ Expected: device states flip `deploying → running(baseline→attack→monitor)
 finished`; visuals populate as windows/merges appear; Aracne restarts (if they
 happen) appear in the lifecycle log + timeline; the mounted host dirs fill in
 real time.
+
+## Real end-to-end run (Aug 2026) — what was verified & one blocker
+
+Ran on the dev server with both plugins rebuilt from current code (topology
+incl. `static-attacker` + `EXPERIMENTS_ROOT`; runner incl. 8-chart Visualizer):
+
+- **Topology**: a `static-attacker` node normalized to `role=attacker` and
+  deployed; its container scanned its subnet (`nmap -sS -A`, 5-min loop).
+- **Log mounting**: the host dirs
+  `/var/lib/scl-experiments/<experiment>/<peer>/{slips,slips_output}` were
+  created by the topology deploy (bind-mounts work).
+- **Orchestration**: create → start → `deploying → running(baseline/attack) →
+  monitor → finished` ran end-to-end via the APIs.
+
+**Blocker (why visuals/log were empty):** the SLIPS peer container crashed at
+boot — its `go build p2p4slips` step needs the internet to fetch Go modules and
+the container's DNS failed (`proxy.golang.org: Temporary failure in name
+resolution`). Because SLIPS never booted, `slips_output/` stayed empty and the
+Visualizer had no logs. Fix direction: bake the `p2p4slips` binary (and vendor
+Go modules) into the slips image at build time instead of building on boot, or
+give the slips containers working outbound DNS/NAT.
