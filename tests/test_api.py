@@ -500,3 +500,30 @@ def test_finish_lifecycle_disabled_by_flags(server, topo):
         "archive_on_finish": False})
     assert final["status"] == "finished"
     assert order == []
+
+
+# --------------------------------------------------------------------------- #
+# poll_job payload shapes
+# --------------------------------------------------------------------------- #
+def test_poll_job_unwrapped_and_wrapped(monkeypatch):
+    # flat shape (older API)
+    monkeypatch.setattr(app, "topo_request",
+                        lambda m, p, b=None, timeout=30: (200, {"status": "completed"}))
+    assert app.poll_job("j1") == "completed"
+
+    # wrapped {"job": {...}} shape (current topology plugin)
+    monkeypatch.setattr(app, "topo_request",
+                        lambda m, p, b=None, timeout=30: (200, {"job": {"status": "failed"}}))
+    assert app.poll_job("j2") == "failed"
+    assert app.poll_job(None) == "completed"  # falsy job id -> trivially complete
+
+
+def test_job_error_reads_wrapped_error(monkeypatch):
+    monkeypatch.setattr(
+        app, "topo_request",
+        lambda m, p, b=None, timeout=30: (
+            200, {"job": {"status": "failed", "error": "no build sources"}}))
+    assert app.job_error("j1") == "no build sources"
+    monkeypatch.setattr(app, "topo_request",
+                        lambda m, p, b=None, timeout=30: (500, {}))
+    assert app.job_error("j2") == ""

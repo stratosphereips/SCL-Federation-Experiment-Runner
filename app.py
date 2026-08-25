@@ -242,15 +242,34 @@ def topo_stop(topology_id):
 
 
 def poll_job(job_id, timeout=30):
+    """Poll a topology-plugin job until its terminal state.
+
+    The plugin wraps jobs as {"job": {"status": ..., "error": ...}}; older
+    payloads may carry the fields at the top level. Both are accepted.
+    """
     if not job_id:
         return 'completed'
     deadline = time.time() + timeout
     while time.time() < deadline:
         status, payload = topo_request('GET', f'/api/jobs/{job_id}')
-        if status == 200 and payload.get('status') in ('completed', 'failed', 'error'):
-            return payload.get('status', 'error')
+        job = payload.get('job', payload) if isinstance(payload, dict) else {}
+        state = job.get('status')
+        if status == 200 and state in ('completed', 'failed', 'error'):
+            return state
         time.sleep(1)
     return 'timeout'
+
+
+def job_error(job_id):
+    """Best-effort error message of a finished failed job ("" if unknown)."""
+    try:
+        status, payload = topo_request('GET', f'/api/jobs/{job_id}')
+    except Exception:  # noqa: BLE001
+        return ''
+    if status != 200 or not isinstance(payload, dict):
+        return ''
+    job = payload.get('job', payload)
+    return str(job.get('error') or '')
 
 
 def topology_manifest(topology):
@@ -663,7 +682,7 @@ def bake_all():
         state = poll_job(payload['job_id'], timeout=3600)
         federation = {'job_id': payload['job_id'], 'state': state}
         if state != 'completed':
-            federation['error'] = state
+            federation['error'] = job_error(payload['job_id']) or state
     else:
         federation = payload if status == 200 else {'error': payload.get('error', status)}
     # attacker image (predefined Dockerfile); ensure_attacker_running builds it.
