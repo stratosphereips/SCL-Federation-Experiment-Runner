@@ -14,6 +14,7 @@ SIGINT shutdown, iframe-proxied UI with relative paths).
 
 ## Documentation
 
+- `docs/UI.md` — full dashboard UI guide (create form, env list/actions, detail + visuals/lifecycle).
 - `docs/architecture.md` — metrics/visuals loop, UI wiring, and log bind-mounting.
 - `docs/TESTING.md` — how to test the plugin + validate all baked dockers + a
   manual full-experiment runbook.
