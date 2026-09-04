@@ -284,6 +284,7 @@ def topology_manifest(topology):
     nodes = []
     for net in t.get('networks', []):
         for host in net.get('hosts', []):
+            host['_network_id'] = net.get('id')
             nodes.append(host)
     return t, nodes
 
@@ -315,6 +316,28 @@ def discover_experiment_containers(topology_id=None):
     return [n for n in names if n == prefix.rstrip('-') or n.startswith(prefix)]
 
 
+def await_topology_containers(topology_id, timeout=90, interval=2):
+    """Poll until the topology's containers are actually running.
+
+    ``docker compose up -d`` returns while containers are still starting, so a
+    single ``docker ps`` snapshot right after the deploy job can be empty or
+    partial. Wait for a stable, non-empty set before trusting it.
+    """
+    deadline = time.time() + timeout
+    last, stable = [], 0
+    while time.time() < deadline:
+        cur = discover_experiment_containers(topology_id)
+        if cur and cur == last:
+            stable += 1
+            if stable >= 2:
+                return cur
+        elif cur:
+            stable = 0
+        last = cur
+        time.sleep(interval)
+    return last
+
+
 def inspect_networks(container):
     res = docker([
         'inspect', '-f', '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}',
@@ -325,33 +348,73 @@ def inspect_networks(container):
     return res.stdout.split()
 
 
+def find_static_attackers(containers, topology):
+    # Static attackers = topology hosts with profile.role == 'attacker'
+    # (the deterministic nmap device). Deterministic container name, mirroring
+    # find_pivot's mapping.
+    t, nodes = topology_manifest(topology)
+    out = []
+    for host in nodes:
+        prof = host.get('profile') or {}
+        if prof.get('role') == 'attacker':
+            net_id = host.get('_network_id')
+            host_id = host.get('id')
+            if net_id and host_id:
+                cid = f'scl-topology-{t.get("id", "")}-{net_id}-{host_id}'
+                if cid in containers:
+                    out.append(cid)
+    return out
+
+
 def find_pivot(containers, topology):
-    # Prefer the node flagged as attacker pivot in the topology manifest.
-    _, nodes = topology_manifest(topology)
-    for node in nodes:
-        if node.get('attacker_pivot'):
-            name = node.get('name')
-            if name in containers:
-                return name
-    # Fallback: a container that looks like the pivot/connect.
-    for name in containers:
-        low = name.lower()
-        if 'connect' in low or 'pivot' in low:
+    # The pivot's *container* name is scl-topology-<id>-<net>-<host_id> while the
+    # manifest flag names the *host* — resolve deterministically, then by
+    # hostname, finally by a name that just looks like a pivot.
+    t, nodes = topology_manifest(topology)
+    flagged = [h for h in nodes
+               if (h.get('attacker_pivot') or (h.get('profile') or {}).get('attacker_pivot'))]
+    for host in flagged + [h for h in nodes
+                           if any(s in (h.get('name') or '').lower()
+                                  for s in ('connect', 'pivot'))]:
+        net_id = host.get('_network_id')
+        host_id = host.get('id')
+        if net_id and host_id:
+            cid = f'scl-topology-{t.get("id", "")}-{net_id}-{host_id}'
+            if cid in containers:
+                return cid
+        name = host.get('name')
+        if name in containers:
             return name
+        # Last resort for this candidate: match by container hostname.
+        for c in containers:
+            hn = docker_out(['inspect', '-f', '{{.Config.Hostname}}', c]).strip()
+            if hn and hn == name:
+                return c
     return None
 
 
 def ensure_attacker_running():
     # Same instance every run: build once if missing, then start it.
+    # The image entrypoint execs `bash -i` with no args (so the container idles
+    # until we docker-exec Aracne into it) — that requires an allocated tty,
+    # otherwise bash exits instantly and the container dies with code 0/137.
     if not docker_ok(['inspect', ATTN_CONTAINER]):
         if not docker_ok(['image', 'inspect', ATTN_IMAGE]):
             docker(['build', '-t', ATTN_IMAGE, '-f', 'aracne/attacker.Dockerfile', '.'])
         docker([
-            'run', '-d', '--name', ATTN_CONTAINER, '--network', 'playground-net',
-            ATTN_IMAGE,
+            'run', '-d', '-t', '-i', '--name', ATTN_CONTAINER,
+            '--cap-add', 'NET_ADMIN',
+            '--network', 'playground-net', ATTN_IMAGE,
         ])
     elif not docker_ok(['inspect', '-f', '{{.State.Running}}', ATTN_CONTAINER]):
-        docker(['start', ATTN_CONTAINER])
+        # A stale (possibly tty-less) container would just exit again on
+        # `docker start`; recreate it with the current invocation instead.
+        docker(['rm', '-f', ATTN_CONTAINER])
+        docker([
+            'run', '-d', '-t', '-i', '--name', ATTN_CONTAINER,
+            '--cap-add', 'NET_ADMIN',
+            '--network', 'playground-net', ATTN_IMAGE,
+        ])
     return ATTN_CONTAINER
 
 
@@ -365,17 +428,39 @@ def ensure_attack_network():
     return ATTACK_NET
 
 
-def connect_to_net(container, network):
+def connect_to_net(container, network, alias=None):
     if network not in inspect_networks(container):
-        docker(['network', 'connect', network, container])
+        cmd = ['network', 'connect']
+        if alias:
+            cmd += ['--alias', alias]
+        cmd += [network, container]
+        docker(cmd)
 
 
-def connect_pivot_to_attacker(pivot):
+def connect_pivot_to_attacker(pivot, verify=True):
     # Put both the static attacker and the pivot onto the secondary network so
-    # Aracne reaches the pivot by hostname (the aracne-config.yaml target).
+    # Aracne reaches the pivot by hostname (the aracne-config.yaml target,
+    # `host: connect`). Docker DNS on this net only knows container names, so
+    # give the pivot an alias matching its hostname/aracne-config target.
     ensure_attack_network()
-    connect_to_net(ATTN_CONTAINER, ATTACK_NET)
-    connect_to_net(pivot, ATTACK_NET)
+    hn = docker_out(['inspect', '-f', '{{.Config.Hostname}}', pivot]).strip() or 'connect'
+    for attempt in range(6):
+        connect_to_net(ATTN_CONTAINER, ATTACK_NET)
+        connect_to_net(pivot, ATTACK_NET, alias=hn)
+        if not verify:
+            return
+        # Self-heal: compose converge during deploy can race a manual attach
+        # and drop the pivot endpoint from the network DB (DNS then SERVFAILs).
+        res = docker(['exec', ATTN_CONTAINER, 'getent', 'hosts', hn])
+        if res.returncode == 0 and res.stdout.strip():
+            return
+        # Tear down any stale half-state and retry; last resort: restart the
+        # pivot so its sandbox is rebuilt from the network DB.
+        docker(['network', 'disconnect', '-f', ATTACK_NET, pivot])
+        if attempt >= 3:
+            docker(['restart', pivot])
+            time.sleep(3)
+        time.sleep(2)
 
 
 def attacker_exec(builder, detach=False):
@@ -450,6 +535,21 @@ def _monitor_aracne_restarts(env_id, stop, done):
         seen = running
 
 
+def _archive_stale_experiment_logs(env):
+    # FL logs bind-mount under EXPERIMENTS_ROOT/<env-name>; a rerun with the
+    # same name would otherwise mix old windows into the new run and corrupt
+    # cumulative charts. Move any prior run's logs aside instead of deleting.
+    base = Path(EXPERIMENTS_ROOT) / slugify(env.get('name') or env.get('topology_id') or 'experiment')
+    if not base.exists():
+        return
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+    target = base.with_name(f'{base.name}.archived-{stamp}')
+    try:
+        base.rename(target)
+    except OSError:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def run_experiment(env_id):
     env = load_env(env_id)
     stop = None
@@ -462,6 +562,8 @@ def run_experiment(env_id):
         env['containers'] = []
         save_env(env)
 
+        _archive_stale_experiment_logs(env)
+
         # 1) deploy the saved topology (pivot already baked in) via topology API
         job, payload = topo_start(env['topology_id'], log_name=env.get('name'))
         state = poll_job(job)
@@ -470,8 +572,8 @@ def run_experiment(env_id):
         if stop.is_set():
             raise RuntimeError('stopped during deploy')
 
-        env['containers'] = discover_experiment_containers(env['topology_id'])
         topology = fetch_topology(env['topology_id']) or {}
+        env['containers'] = await_topology_containers(env['topology_id'])
         env['pivot'] = find_pivot(env['containers'], topology)
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
         env.setdefault('events', [])
@@ -488,6 +590,14 @@ def run_experiment(env_id):
 
         wait_ready(env, env['containers'], topology, stop)
 
+        # Re-discover now that every container has booted: the first snapshot
+        # races compose startup and can miss late containers (empty peers).
+        env['containers'] = discover_experiment_containers(env['topology_id'])
+        if not env.get('pivot'):
+            env['pivot'] = find_pivot(env['containers'], topology)
+        env['peers'] = [c for c in env['containers'] if c != env['pivot']]
+        save_env(env)
+
         baseline = _budget(env['experiment_def'], 'baseline_minutes', 2)
         attack = _budget(env['experiment_def'], 'attack_minutes', 10)
         monitor = _budget(env['experiment_def'], 'monitor_minutes', 5)
@@ -503,6 +613,15 @@ def run_experiment(env_id):
         if not stop.is_set():
             _set(env, phase='attack', phase_started=now_iso())
             _record_event(env, 'phase', 'attack')
+            if env.get('pivot'):
+                # Re-verify/repair the attack-net wiring before Aracne relies
+                # on it (self-heals deploy-time compose races; idempotent).
+                connect_pivot_to_attacker(env['pivot'])
+            # Static attackers stay gated during baseline so window 1 is benign;
+            # release them exactly when Aracne goes live.
+            for c in find_static_attackers(env['containers'], topology):
+                docker(['exec', c, 'touch', '/tmp/start_static_attacker'])
+                _record_event(env, 'attacker_start', 'static attacker engaged', peer=c)
             start_aracne(env)
             _record_event(env, 'aracne_start', 'Aracne started')
             if attack > 0:
@@ -656,6 +775,9 @@ def status_of(env):
         'run_id': env['run_id'],
         'result_dir': env.get('result_dir'),
         'error': env.get('error'),
+        # Full setup + clock info so UIs can show what this env is doing.
+        'started_at': env.get('started_at'),
+        'experiment_def': env.get('experiment_def') or {},
     }
 
 
@@ -733,13 +855,39 @@ def container_addresses(container):
     return out
 
 
+def container_hostname(container):
+    """The container's configured hostname (== topology peer name, e.g. slips-1).
+
+    The topology plugin bind-mounts each SLIPS peer's logs to
+    EXPERIMENTS_ROOT/<experiment>/<hostname>, but the runner tracks containers by
+    container name (scl-topology-<topo>-<svc>). Map name -> hostname so the
+    visualizer reads the real per-peer log dirs.
+    """
+    res = docker(['inspect', '-f', '{{.Config.Hostname}}', container])
+    host = res.stdout.strip() if res.returncode == 0 else ''
+    return host or container
+
+
+def resolve_slips_peers(env):
+    """Peer hostnames (from tracked containers) that actually have a bound
+    slips_output dir. Non-slip containers (router/services) are dropped."""
+    base = os.path.join(
+        EXPERIMENTS_ROOT,
+        slugify(env.get('name') or env.get('topology_id') or 'experiment'),
+    )
+    resolved = []
+    for c in (env.get('peers') or []):
+        host = container_hostname(c)
+        if os.path.isdir(os.path.join(base, host, 'slips_output')):
+            resolved.append(host)
+    return resolved or [f'slips-{i}' for i in (1, 2, 3)]
+
+
 def make_visualizer(env):
     """Build a live Visualizer reading EXPERIMENTS_ROOT/<experiment>/<peer> logs."""
     if viz is None:
         return None
-    peers = env.get('peers') or []
-    if not peers:
-        peers = [f'slips-{i}' for i in (1, 2, 3)]
+    peers = resolve_slips_peers(env)
     anchor = None
     if env.get('started_at'):
         try:
@@ -809,20 +957,31 @@ def archive_frozen_containers(env, dest):
     adir = os.path.join(dest, 'archives')
     os.makedirs(adir, exist_ok=True)
     index = []
+    # Progress events make the multi-GB export loop visible in the UI — without
+    # them the finish lifecycle looks dead for tens of minutes (the old wedge).
+    _record_event(env, 'archive_progress',
+                  f'archiving {len(env.get("containers") or [])} containers (this can take several minutes per GB)')
+    gz = shutil.which('pigz') or shutil.which('gzip')  # pigz parallelizes ~8x
     for name in env.get('containers') or []:
         out_path = os.path.join(adir, f'{name}.tar.gz')
+        _record_event(env, 'archive_progress', f'exporting {name} ...')
+        t0 = time.time()
         try:
             proc = subprocess.Popen(
-                f"docker export {name} | gzip -1 > '{out_path}'",
+                f"docker export {name} | {gz} -1 > '{out_path}'",
                 shell=True,
             )
             rc = proc.wait()
             if rc == 0 and os.path.exists(out_path):
+                mb = os.path.getsize(out_path) / 1e6
                 index.append({'container': name, 'archive': os.path.relpath(out_path, dest),
                               'bytes': os.path.getsize(out_path)})
+                _record_event(env, 'archive_progress',
+                              f'archived {name}: {mb:.0f} MB in {time.time() - t0:.0f}s')
                 continue
         except OSError:
             pass
+        _record_event(env, 'error', f'archive export failed for {name}')
         index.append({'container': name, 'archive': None, 'error': 'export failed'})
     with open(os.path.join(adir, 'index.json'), 'w') as fh:
         json.dump(index, fh, indent=2)
@@ -923,6 +1082,9 @@ class RunnerHandler(BaseHTTPRequestHandler):
                     self.send_json(200, status_of(env))
                     return
                 action = parts[1]
+                if action == 'live':
+                    self.send_html(LIVE_PAGE.replace('%ENV_ID%', env_id))
+                    return
                 if action == 'metrics':
                     self.send_json(200, metrics_for(env))
                     return
@@ -1085,9 +1247,87 @@ class RunnerHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
+        # Live metrics PNGs: browsers/proxies must never cache them.
+        self.send_header('Cache-Control', 'no-store, must-revalidate')
         self.end_headers()
         self.wfile.write(data)
 
+
+LIVE_PAGE = r"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Live federation metrics</title>
+<style>
+body{font-family:ui-monospace,Menlo,Consolas,monospace;background:#0f1117;color:#dfe6f2;margin:18px;font-size:13px}
+h2,h3{margin:10px 0 6px}
+#grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+figure{margin:0;background:#20243423;border:1px solid #2a2f45;border-radius:8px;padding:6px}
+figcaption{padding:2px 0 6px;color:#9fb0d0;font-size:12px}
+img{width:100%;background:#fff;border-radius:4px;min-height:120px}
+#hdr{font-weight:700;font-size:14px;padding:8px 10px;border:1px solid #2a2f45;border-radius:8px;background:#171a26}
+#summary{margin:8px 0;line-height:1.7}
+pre{background:#171a26;border:1px solid #2a2f45;border-radius:8px;padding:8px;max-height:170px;overflow:auto}
+a{color:#8ab4ff;text-decoration:none}
+.err{color:#ff7d90}
+.good{color:#7dff9f}
+small{color:#8b93ab}</style></head>
+<body>
+<div id="hdr">Live metrics — loading…</div>
+<div><small>auto-refresh: status/summary 4s, charts 8s · charts re-render only when logs change · <a href="/api/envs/%ENV_ID%" target="_blank">raw env json</a> · <a href="/api/envs/%ENV_ID%/visuals" target="_blank">raw summary json</a></small></div>
+<div id="summary"></div>
+<h3>events</h3><pre id="events">…</pre>
+<h3>charts (all 8, live)</h3>
+<div id="grid"></div>
+<script id="js">
+const id = "%ENV_ID%";
+const CHARTS = ["timeline","local_training","merged_training","combined_training",
+  "testing_evolution","cumulative_labels","cumulative_accuracy","merging_distances"];
+const grid = document.getElementById('grid');
+for (const n of CHARTS) {
+  const f = document.createElement('figure');
+  const c = document.createElement('figcaption'); c.textContent = n.replace(/_/g,' ');
+  const im = document.createElement('img'); im.id = 'c-'+n; im.alt = n;
+  f.appendChild(c); f.appendChild(im); grid.appendChild(f);
+}
+async function api(p,o){const r=await fetch(p,o);const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j;}
+async function tickFast(){
+  try{
+    const j = await api('/api/envs/'+id);
+    const d = j.experiment_def || {};
+    const setup = 'baseline='+(d.baseline_minutes??'-')+'m attack='+(d.attack_minutes??'-')+'m monitor='+(d.monitor_minutes??'-')+'m' +
+      (d.aracne ? (' aracne=on delay='+(d.aracne_delay??0)+'s limit='+(d.action_limit??'-')) : ' aracne=off') +
+      (d.freeze_on_finish?' freeze':'') + (d.collect_on_finish?' collect':'');
+    document.getElementById('hdr').innerHTML =
+      'Live metrics — <span class="good">' + (j.status||'?') + '</span>' +
+      ' phase=' + (j.phase||'-') + ' elapsed=' + (j.elapsed_seconds==null?'-':j.elapsed_seconds+'s') +
+      ' · started=' + ((j.started_at||'?').replace('T',' ').slice(0,19)) + 'Z · phase since=' + ((j.phase_started||'?').replace('T',' ').slice(11,19)) +
+      ' · pivot=' + (j.pivot||'-') + ' peers=' + ((j.peers||[]).length||0) +
+      (j.result_dir?(' · results='+j.result_dir):'') +
+      '<br><small title="experiment_def">setup: '+setup+'</small>';
+  }catch(e){/*keep old*/}
+  try{
+    const vs = await api('/api/envs/'+id+'/visuals');
+    let ss = '';
+    for (const [p,m] of Object.entries(vs.peers||{})) {
+      ss += '<b>'+p+'</b>: trains='+m.trains+' merges='+m.merges+' alerts='+m.alerts +
+        ' loss='+(m.last_loss??'-')+' acc='+(m.last_accuracy==null?'-':m.last_accuracy.toFixed(3)) +
+        ' F1(window)='+(m.last_f1==null?'-':m.last_f1.toFixed(3)) +
+        ' F1(cum)='+(m.cumulative_f1==null?'-':m.cumulative_f1.toFixed(3)) +
+        ' acc(cum)='+(m.cumulative_acc==null?'-':m.cumulative_acc.toFixed(3)) +
+        ' TP/FP/FN='+(m.cum_tp??0)+'/'+(m.cum_fp??0)+'/'+(m.cum_fn??0) +
+        ' labels='+m.cumulative_mal+'mal/'+m.cumulative_ben+'ben<br>';
+    }
+    document.getElementById('summary').innerHTML = ss || '<i>no live logs yet</i>';
+    document.getElementById('events').textContent = (vs.events||[])
+      .map(e=>((e.ts||'').slice(11,19))+' ['+e.type+'] '+e.msg+(e.peer?(' ('+e.peer+')'):''))
+      .join('\n');
+  }catch(e){ document.getElementById('summary').innerHTML='<span class="err">visuals unavailable: '+e.message+'</span>'; }
+}
+function tickCharts(){ const t=Date.now(); for (const n of CHARTS){ document.getElementById('c-'+n).src='/api/envs/'+id+'/visuals/'+n+'.png?_='+t; } }
+tickFast(); tickCharts();
+setInterval(tickFast, 4000);
+setInterval(tickCharts, 8000);
+</script>
+</body></html>
+"""
 
 INDEX_HTML = r"""<!doctype html>
 <html lang="en">
@@ -1231,6 +1471,7 @@ INDEX_HTML = r"""<!doctype html>
   async function refreshDetail(id) {
     const j = await api('api/envs/' + id);
     $('#detailTitle').textContent = j.name + ' (' + j.id + ')';
+    $('#detailTitle').innerHTML += ' <a style="font-size:12px;font-weight:400" href="api/envs/' + id + '/live" target="_blank">[open live metrics suite ↗]</a>';
     $('#summary').textContent =
       `status=${j.status} phase=${j.phase||'-'} elapsed=${j.elapsed_seconds==null?'-':j.elapsed_seconds+'s'} ` +
       `pivot=${j.pivot||'-'} peers=${(j.peers||[]).join(', ')||'-'}` +

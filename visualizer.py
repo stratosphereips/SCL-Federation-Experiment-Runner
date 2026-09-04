@@ -60,7 +60,9 @@ class FederatedMetricsParser:
             data = fh.read()
         lines = deque(maxlen=12000)
         for line in data.decode("utf-8", errors="replace").splitlines():
-            lines.append(line)
+            # SLIPS indents per-window epoch/batch lines by two spaces; the
+            # header regexes are anchored with ^ via re.match, so strip.
+            lines.append(line.strip())
         return list(lines)
 
     def parse_timeline(self):
@@ -260,6 +262,29 @@ class FederatedMetricsParser:
 # --------------------------------------------------------------------------- #
 # Visualizer: summary + PNG rendering
 # --------------------------------------------------------------------------- #
+# Process-level render cache. Visualizer instances are rebuilt per request, so
+# the cache lives at module scope, keyed by (experiment dir, peers, chart,
+# peer) and validated against a signature of the input log files (name, mtime,
+# size). When no log changed, the previous PNG is served with zero re-render —
+# this is what makes ~5s UI polling cheap.
+_CHART_CACHE = {}
+_CHART_CACHE_MAX = 128
+
+
+def _logs_signature(parsers, peers):
+    """Cheap fingerprint of all federated logs used as chart inputs."""
+    sig = []
+    for peer in peers:
+        fed = parsers[peer].federated_path
+        try:
+            for f in sorted(fed.glob("*.log")):
+                st = f.stat()
+                sig.append((peer, f.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            continue
+    return tuple(sig)
+
+
 class Visualizer:
     def __init__(self, experiment, peers, experiments_root, events=None, anchor=None):
         self.experiment = experiment
@@ -270,8 +295,21 @@ class Visualizer:
         self.anchor = anchor
         self.parsers = {}
         for peer in self.peers:
-            peer_base = self.base / peer / "slips_output" / "output"
-            self.parsers[peer] = FederatedMetricsParser(peer_base)
+            self.parsers[peer] = FederatedMetricsParser(self._peer_output_dir(peer))
+
+    def _peer_output_dir(self, peer):
+        """Locate a peer's SLIPS output dir holding federated_network_module.
+
+        The runtime bind-mounts each peer's /var/log/slips_output (SLIPS' -o
+        dir) to EXPERIMENTS_ROOT/<experiment>/<peer>/slips_output, so the
+        federated logs live at <peer>/slips_output/federated_network_module.
+        The original CLI layout nested an extra output/ segment; accept both.
+        """
+        slips_output = self.base / peer / "slips_output"
+        for candidate in (slips_output / "output", slips_output):
+            if (candidate / "federated_network_module").is_dir():
+                return candidate
+        return slips_output
 
     def _ev_elapsed(self, ev):
         """Minutes between the experiment anchor and a lifecycle event."""
@@ -292,6 +330,14 @@ class Visualizer:
     def _f1(tp, fp, fn):
         if tp is None:
             return None
+        # No positive samples at all (tp=fp=fn=0, e.g. fully-benign window):
+        # F1 is genuinely undefined -> None (UI shows '-').
+        # tp=0 with any of fp/fn > 0: the model detected nothing / predicted
+        # only-positives -> F1 is a real 0.0, not undefined.
+        if (tp + fp + fn) == 0:
+            return None
+        if tp == 0:
+            return 0.0
         denom_p, denom_r = tp + fp, tp + fn
         if denom_p == 0 or denom_r == 0:
             return None
@@ -343,6 +389,17 @@ class Visualizer:
             p["last_f1"] = self._f1(p["last_tp"], p["last_fp"], p["last_fn"])
             p["last_fpr"] = self._fpr(p["last_fp"], p["last_tn"])
             p["last_accuracy"] = self._acc(p["last_tp"], p["last_fp"], p["last_tn"], p["last_fn"])
+            # Cumulative scores over ALL windows (matches the cumulative charts);
+            # last_f1 is None when the newest window is purely benign, which is
+            # why F1 shows '-' mid/late-run — the cumulative is the steady view.
+            cum_tp = sum(e.get("tp") or 0 for e in local)
+            cum_fp = sum(e.get("fp") or 0 for e in local)
+            cum_tn = sum(e.get("tn") or 0 for e in local)
+            cum_fn = sum(e.get("fn") or 0 for e in local)
+            p["cum_tp"], p["cum_fp"], p["cum_tn"], p["cum_fn"] = cum_tp, cum_fp, cum_tn, cum_fn
+            p["cumulative_f1"] = self._f1(cum_tp, cum_fp, cum_fn)
+            p["cumulative_fpr"] = self._fpr(cum_fp, cum_tn)
+            p["cumulative_acc"] = self._acc(cum_tp, cum_fp, cum_tn, cum_fn)
             out["peers"][peer] = p
         return out
 
@@ -356,27 +413,40 @@ class Visualizer:
         return buf.getvalue()
 
     def chart(self, name, peer=None):
-        """Return PNG bytes for a named chart, or None if there's no data."""
+        """Return PNG bytes for a named chart, or None if there's no data.
+
+        Cached by input-log signature; unchanged logs reuse the same PNG.
+        """
         if not self.exists():
             return None
         peers = [peer] if peer in self.parsers else self.peers
+        sig = _logs_signature(self.parsers, peers)
+        key = (str(self.base), tuple(sorted(peers)), name, peer)
+        hit = _CHART_CACHE.get(key)
+        if hit and hit[0] == sig:
+            return hit[1]
+        png = None
         if name == "timeline":
-            return self._render(self._plot_timeline())
-        if name == "local_training":
-            return self._render(self._plot_train(peers, "local"))
-        if name == "merged_training":
-            return self._render(self._plot_train(peers, "merged"))
-        if name == "combined_training":
-            return self._render(self._plot_combined_training(peers[0] if peers else None))
-        if name == "testing_evolution":
-            return self._render(self._plot_testing_evolution(peers[0] if peers else None))
-        if name == "cumulative_labels":
-            return self._render(self._plot_cumulative_labels(peers))
-        if name == "cumulative_accuracy":
-            return self._render(self._plot_cumulative_accuracy(peers))
-        if name == "merging_distances":
-            return self._render(self._plot_merging_distances(peers[0] if peers else None))
-        return None
+            png = self._render(self._plot_timeline())
+        elif name == "local_training":
+            png = self._render(self._plot_train(peers, "local"))
+        elif name == "merged_training":
+            png = self._render(self._plot_train(peers, "merged"))
+        elif name == "combined_training":
+            png = self._render(self._plot_combined_training(peers))
+        elif name == "testing_evolution":
+            png = self._render(self._plot_testing_evolution(peers[0] if peers else None))
+        elif name == "cumulative_labels":
+            png = self._render(self._plot_cumulative_labels(peers))
+        elif name == "cumulative_accuracy":
+            png = self._render(self._plot_cumulative_accuracy(peers))
+        elif name == "merging_distances":
+            png = self._render(self._plot_merging_distances(peers[0] if peers else None))
+        if png is not None:
+            if len(_CHART_CACHE) >= _CHART_CACHE_MAX:
+                _CHART_CACHE.pop(next(iter(_CHART_CACHE)))
+            _CHART_CACHE[key] = (sig, png)
+        return png
 
     def _plot_timeline(self):
         rows = len(self.peers)
@@ -443,10 +513,17 @@ class Visualizer:
         return fig
 
     def _plot_train(self, peers, kind):
+        """All peers in one figure, OG style: epoch curves concatenate across
+        windows, a diamond marks each window's final batch, light separators at
+        window boundaries. Line style separates the metrics, color the peers.
+        Legend is deduplicated (one entry per peer + style)."""
         fig, axm = plt.subplots(figsize=(14, 8))
         axl = axm.twinx()
-        colors = ["tab:red", "tab:blue", "tab:green"]
+        palette = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:brown"]
         kept = False
+        acc_legend_done = False
+        batch_legend_done = False
+        sep_done = False
         for i, peer in enumerate(peers):
             ev = self.parsers[peer].parse_merged_train() if kind == "merged" else \
                 self.parsers[peer].parse_local_train()
@@ -454,27 +531,47 @@ class Visualizer:
             if not valid:
                 continue
             kept = True
+            color = palette[i % len(palette)]
             x = 0
-            for e in valid:
+            for w, e in enumerate(valid):
                 ep = e["epochs"]
                 xs = list(range(x, x + len(ep)))
-                ls = [q["loss"] for q in ep]
-                ac = [q["acc"] for q in ep]
-                axl.plot(xs, ls, "o-", color=colors[i % 3], linewidth=1.2, markersize=3)
-                axm.plot(xs, ac, "o-", color=colors[i % 3], linewidth=1.2, markersize=3,
-                         label=f"{peer} acc" if True else "")
+                axm.plot(xs, [q["acc"] for q in ep], "-o", color=color, linewidth=1.4,
+                         markersize=3, label=f"{peer} acc" if not acc_legend_done else None)
+                acc_legend_done = True
+                axl.plot(xs, [q["loss"] for q in ep], "--", color=color, linewidth=1.0,
+                         alpha=0.55, label=None)
+                # batch/end-of-window diamond (final loss + acc for the window)
+                bx = x + len(ep) - 1
+                if e.get("final_loss") is not None:
+                    axl.plot([xs[-1] + 0.0, bx], [ep[-1]["loss"], e["final_loss"]],
+                             "--", color=color, linewidth=1.0, alpha=0.55)
+                    axl.plot(bx, e["final_loss"], "D", color=color, markersize=7,
+                             markeredgecolor="black", markeredgewidth=0.6,
+                             label="window end" if not batch_legend_done else None)
+                    batch_legend_done = True
+                if w > 0 and not sep_done:
+                    axm.axvline(x - 0.5, color="gray", linestyle=":", linewidth=1.0,
+                                alpha=0.7, label="window boundary")
+                    sep_done = True
+                elif w > 0:
+                    axm.axvline(x - 0.5, color="gray", linestyle=":", linewidth=1.0,
+                                alpha=0.7, label=None)
                 x += len(ep)
-            axm.scatter([], [], color=colors[i % 3], label=peer)
         if not kept:
             plt.close(fig)
             return fig
         axm.set_ylabel("Accuracy", fontsize=11)
-        axl.set_ylabel("Loss", fontsize=11, color="tab:red")
-        axm.set_xlabel("Epoch (concatenated across windows)")
-        axm.legend(loc="upper right", fontsize=8)
-        axm.set_title(f"{'Merged' if kind == 'merged' else 'Local'} Training — Loss & Accuracy — "
-                      f"{self.experiment}")
+        axl.set_ylabel("Loss (dashed, darker diamond = window end)", fontsize=10)
+        axm.set_xlabel("Epoch (window sequence, concatenated)")
+        h1, l1 = axm.get_legend_handles_labels()
+        h2, l2 = axl.get_legend_handles_labels()
+        axm.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8, ncols=2)
+        axm.set_title(f"{'Merged (federated)' if kind == 'merged' else 'Local'} Training — "
+                      f"Accuracy & Loss by window — {self.experiment}")
         axm.set_ylim(0, 1.15)
+        axl.set_ylim(bottom=0)
+        axm.grid(True, alpha=0.25)
         fig.tight_layout()
         return fig
 
@@ -544,40 +641,68 @@ class Visualizer:
         fig.tight_layout()
         return fig
 
-    def _plot_combined_training(self, peer):
-        if not peer or peer not in self.parsers:
+    def _plot_combined_training(self, peers):
+        """One subplot per peer, all stages OVERLAID on the same epoch axis
+        (not concatenated). One legend entry per training stage:
+        local full (blue), local head fine-tune (orange), merged head (green).
+        All iterations of a stage are drawn thin/faint; the newest one is bold.
+        Loss curves of the latest iteration go on the twin axis (dotted)."""
+        present = [p for p in peers if p in self.parsers]
+        if not present:
             return plt.subplots()[0]
-        p = self.parsers[peer]
-        srcs = [
-            ("local full", p.parse_local_train(), "tab:red"),
-            ("local head", p.parse_local_head_train(), "darkorange"),
-            ("merged head", p.parse_merged_train(), "teal"),
+        n = len(present)
+        fig, axes = plt.subplots(n, 1, figsize=(14, max(5, 3.4 * n)), squeeze=False)
+        kinds = [
+            ("local full (15 ep)", "parse_local_train", "tab:blue", "o"),
+            ("local head fine-tune", "parse_local_head_train", "tab:orange", "s"),
+            ("merged head (federated)", "parse_merged_train", "tab:green", "D"),
         ]
-        fig, axm = plt.subplots(figsize=(14, 7))
-        axl = axm.twinx()
-        x = 0
-        kept = False
-        for label, ev, color in srcs:
-            valid = [e for e in ev if e["final_loss"] is not None and e["epochs"]]
-            if not valid:
-                continue
-            kept = True
-            for e in valid:
+        kept_any = False
+        for row, peer in enumerate(present):
+            axm = axes[row][0]
+            axl = axm.twinx()
+            parser = self.parsers[peer]
+            for label, method, color, mk in kinds:
+                ev = getattr(parser, method)()
+                valid = [e for e in ev if e.get("final_loss") is not None and e.get("epochs")]
+                if not valid:
+                    continue
+                kept_any = True
+                # ghost iterations of this stage (all except the newest window)
+                for e in valid[:-1]:
+                    ep = e["epochs"]
+                    xs = list(range(1, len(ep) + 1))
+                    axm.plot(xs, [q["acc"] for q in ep], "-", color=color,
+                             linewidth=0.7, alpha=0.25, marker=mk, markersize=2)
+                # newest iteration: bold + legend (once per stage overall)
+                e = valid[-1]
                 ep = e["epochs"]
-                xs = list(range(x, x + len(ep)))
-                axl.plot(xs, [q["loss"] for q in ep], "o-", color=color, linewidth=1.2)
-                axm.plot(xs, [q["acc"] for q in ep], "o-", color=color, linewidth=1.2,
-                         label=label)
-                x += len(ep)
-        if not kept:
+                xs = list(range(1, len(ep) + 1))
+                axm.plot(xs, [q["acc"] for q in ep], "-", color=color, linewidth=2.0,
+                         marker=mk, markersize=4.5,
+                         label=label if row == 0 else None)
+                axl.plot(xs, [q["loss"] for q in ep], ":", color=color, linewidth=1.2,
+                         alpha=0.6)
+                if e.get("final_loss") is not None:
+                    axl.plot(xs[-1], e["final_loss"], mk, color=color, markersize=7,
+                             markeredgecolor="black", markeredgewidth=0.6)
+            axm.set_ylim(0, 1.15)
+            axl.set_ylim(bottom=0)
+            axm.set_ylabel("Accuracy", fontsize=10)
+            axl.set_ylabel("Loss (latest, dotted)", fontsize=9, alpha=0.6)
+            axm.set_title(f"{peer}", fontsize=10, loc="left")
+            axm.grid(True, alpha=0.25)
+            axm.set_xlim(left=0)
+            if row == n - 1:
+                axm.set_xlabel("Epoch", fontsize=10)
+        if not kept_any:
             plt.close(fig)
             return fig
-        axm.set_ylabel("Accuracy", fontsize=11)
-        axl.set_ylabel("Loss (red/orange/teal)", fontsize=11)
-        axm.set_xlabel("Step (local full → local head → merged head)")
-        axm.legend(loc="upper right", fontsize=8)
-        axm.set_title(f"Combined Training (federation effect) — {peer} / {self.experiment}")
-        axm.set_ylim(0, 1.15)
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        if handles:
+            axes[0][0].legend(handles, labels, loc="upper right", fontsize=9)
+        fig.suptitle("Training stages overlaid (all iterations faint, newest bold) — "
+                     + self.experiment, fontsize=12, y=0.995)
         fig.tight_layout()
         return fig
 

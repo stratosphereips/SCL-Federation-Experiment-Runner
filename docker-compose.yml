@@ -47,6 +47,9 @@ services:
     stop_signal: SIGINT
     stdin_open: true
     tty: true
+    cap_add:
+      # Lets the entrypoint install the lab-hygiene firewall (nftables).
+      - NET_ADMIN
     networks:
       - playground-net
 

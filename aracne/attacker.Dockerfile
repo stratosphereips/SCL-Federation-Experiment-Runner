@@ -14,6 +14,7 @@ RUN apt-get update \
         curl \
         wget \
         vim \
+        nftables \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
