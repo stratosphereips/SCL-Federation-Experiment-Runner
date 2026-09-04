@@ -1468,14 +1468,36 @@ INDEX_HTML = r"""<!doctype html>
     refreshDetail(id);
   }
 
+  function _fmtMins(s){ s=Math.round(s||0); return s>=60 ? (s/60).toFixed(1)+' min' : s+' s'; }
+  function _shortName(n){ return n.startsWith('scl-topology-') ? n.split('-').slice(3).join('-') : n; }
+  function _sumHtml(j){
+    const el = _fmtMins(j.elapsed_seconds);
+    const groups = {sensors: [], services: [], other: []};
+    for (const p of (j.peers||[])){
+      const s = _shortName(p);
+      if (/-s\d+$/.test(s)) groups.sensors.push(s);
+      else if (/router/.test(s)) groups.other.push(s+' (router)');
+      else if (/-at$/.test(s)) groups.other.push(s+' (static attacker)');
+      else groups.services.push(s);
+    }
+    const nest = ['sensors','services','other'].filter(k => groups[k].length)
+      .map(k => `<li>${k} (${groups[k].length}): ${groups[k].join(', ')}</li>`).join('');
+    const d = j.experiment_def || {};
+    const setup = 'baseline='+(d.baseline_minutes??'-')+'m · attack='+(d.attack_minutes??'-')+'m · monitor='+(d.monitor_minutes??'-')+'m' +
+      (d.aracne ? ' · aracne=on (delay '+(d.aracne_delay??0)+'s, limit '+(d.action_limit??'-')+')' : ' · aracne=off');
+    return `<div><b>status:</b> <span class="good">${j.status}</span> · <b>phase:</b> ${j.phase||'-'} · <b>elapsed:</b> ${el}` +
+           ` · <span style="color:#8b93ab">started ${((j.started_at||'?').replace('T',' ').slice(0,19))}Z</span></div>` +
+           `<div style="color:#8b93ab; font-size:12px">${setup}</div>` +
+           `<div><b>topology:</b> <ul style="margin:2px 0 2px 16px; padding:0; list-style:none">` +
+           `<li>pivot: ${_shortName(j.pivot||'-')}</li>${nest}</ul></div>` +
+           (j.result_dir ? `<div><b>results:</b> <b style="color:#8ab4ff">${j.result_dir}</b></div>` : '');
+  }
+
   async function refreshDetail(id) {
     const j = await api('api/envs/' + id);
     $('#detailTitle').textContent = j.name + ' (' + j.id + ')';
     $('#detailTitle').innerHTML += ' <a style="font-size:12px;font-weight:400" href="api/envs/' + id + '/live" target="_blank">[open live metrics suite ↗]</a>';
-    $('#summary').textContent =
-      `status=${j.status} phase=${j.phase||'-'} elapsed=${j.elapsed_seconds==null?'-':j.elapsed_seconds+'s'} ` +
-      `pivot=${j.pivot||'-'} peers=${(j.peers||[]).join(', ')||'-'}` +
-      (j.result_dir ? ` results=${j.result_dir}` : '');
+    $('#summary').innerHTML = _sumHtml(j);
     const m = await api('api/envs/' + id + '/metrics');
     $('#metrics tbody').innerHTML = m.containers.map(c =>
       `<tr><td>${c.name}</td><td>${c.cpu}</td><td>${c.mem_usage}</td><td>${c.mem_perc}</td></tr>`).join('');
