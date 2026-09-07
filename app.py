@@ -1283,7 +1283,8 @@ small{color:#8b93ab}</style></head>
 <script id="js">
 const id = "%ENV_ID%";
 const CHARTS = ["timeline","local_training","merged_training","combined_training",
-  "testing_evolution","cumulative_labels","cumulative_accuracy","merging_distances"];
+  "testing_evolution","cumulative_labels","cumulative_accuracy","merging_distances",
+  "peer_metrics","weights_magnitude","peer_distance_normalized"];
 const grid = document.getElementById('grid');
 for (const n of CHARTS) {
   const f = document.createElement('figure');
@@ -1311,13 +1312,20 @@ async function tickFast(){
     const vs = await api('/api/envs/'+id+'/visuals');
     let ss = '';
     for (const [p,m] of Object.entries(vs.peers||{})) {
-      ss += '<b>'+p+'</b>: trains='+m.trains+' merges='+m.merges+' alerts='+m.alerts +
+        ss += '<b>'+p+'</b>: trains='+m.trains+' merges='+m.merges+' alerts='+m.alerts +
         ' loss='+(m.last_loss??'-')+' acc='+(m.last_accuracy==null?'-':m.last_accuracy.toFixed(3)) +
         ' F1(window)='+(m.last_f1==null?'-':m.last_f1.toFixed(3)) +
         ' F1(cum)='+(m.cumulative_f1==null?'-':m.cumulative_f1.toFixed(3)) +
         ' acc(cum)='+(m.cumulative_acc==null?'-':m.cumulative_acc.toFixed(3)) +
         ' TP/FP/FN='+(m.cum_tp??0)+'/'+(m.cum_fp??0)+'/'+(m.cum_fn??0) +
-        ' labels='+m.cumulative_mal+'mal/'+m.cumulative_ben+'ben<br>';
+        ' labels='+m.cumulative_mal+'mal/'+m.cumulative_ben+'ben';
+        const mm=m.metrics||{};
+        const fmt=r=>Object.entries(r).map(([k,v])=>k+'='+(v==null?'-':(+v).toFixed(2))).join(' ');
+        if(mm.local_gt) ss += '<br><span style="color:#8b93ab">&nbsp;&nbsp;local using GT: '+fmt(mm.local_gt||{})+'</span>';
+        if(mm.local_train_labels) ss += '<br><span style="color:#8b93ab">&nbsp;&nbsp;local using train labels: '+fmt(mm.local_train_labels||{})+'</span>';
+        if(mm.merged_gt) ss += '<br><span style="color:#8b93ab">&nbsp;&nbsp;merged using GT: '+fmt(mm.merged_gt||{})+'</span>';
+        if(mm.merged_train_labels) ss += '<br><span style="color:#8b93ab">&nbsp;&nbsp;merged using train labels: '+fmt(mm.merged_train_labels||{})+'</span>';
+        ss+='<br>';
     }
     document.getElementById('summary').innerHTML = ss || '<i>no live logs yet</i>';
     document.getElementById('events').textContent = (vs.events||[])
@@ -1409,6 +1417,9 @@ INDEX_HTML = r"""<!doctype html>
       <figure><img id="v-testing_evolution" alt="testing evolution"></figure>
       <figure><img id="v-cumulative_labels" alt="cumulative labels"></figure>
       <figure><img id="v-cumulative_accuracy" alt="cumulative accuracy"></figure>
+      <figure><img id="v-peer_metrics" alt="peer metrics"></figure>
+      <figure><img id="v-weights_magnitude" alt="weights magnitude"></figure>
+      <figure><img id="v-peer_distance_normalized" alt="peer distance normalized"></figure>
       <figure><img id="v-merging_distances" alt="merging distances"></figure>
     </div>
     <h4>Lifecycle events</h4>
@@ -1522,7 +1533,8 @@ INDEX_HTML = r"""<!doctype html>
         .join('\n');
       const t = Date.now();
       ['timeline', 'local_training', 'merged_training', 'combined_training',
-       'testing_evolution', 'cumulative_labels', 'cumulative_accuracy', 'merging_distances']
+       'testing_evolution', 'cumulative_labels', 'cumulative_accuracy', 'merging_distances',
+       'peer_metrics', 'weights_magnitude', 'peer_distance_normalized']
         .forEach(n => { $('#v-' + n).src = 'api/envs/' + id + '/visuals/' + n + '.png?_=' + t; });
     } catch (e) {
       $('#visuals-summary').textContent = 'visuals unavailable: ' + e.message;

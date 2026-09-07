@@ -34,7 +34,50 @@ CHART_TYPES = [
     "cumulative_labels",
     "cumulative_accuracy",
     "merging_distances",
+    "peer_metrics",
+    "weights_magnitude",
+    "peer_distance_normalized",
 ]
+
+# ------------------------------------------------------------------- #
+# Shared visual vocabulary (colourblind-safe, distinct per peer)        #
+# ------------------------------------------------------------------- #
+PEER_PALETTE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7",
+                "#56B4E9", "#E69F00", "#4B91E2", "#B2AA67"]
+# model-type x label-source combos; used consistently across charts.
+COMBOS = [
+    ("local_gt", "local — using GT", "#1f77b4", "-"),
+    ("local_train_labels", "local — using train labels", "#8fb6e8", "--"),
+    ("merged_gt", "merged (federated) — using GT", "#2ca02c", "-"),
+    ("merged_train_labels", "merged (federated) — using train labels", "#7fd97f", "--"),
+]
+COMBO_META = {k: {"label": lbl, "color": c, "ls": ls} for k, lbl, c, ls in COMBOS}
+# training-stage colors for combined_training
+STAGE_COLORS = {"local": "#1f77b4", "head": "#ff7f0e", "merged": "#2ca02c"}
+# metric presentation order
+RATIOS = [("tpr", "TPR"), ("tnr", "TNR"), ("precision", "Precision"),
+          ("recall", "Recall"), ("fpr", "FPR"), ("fnr", "FNR")]
+# comp log file that holds each combo's evidence (FederatedMetricsParser input)
+COMBO_FILES = {
+    "local_gt": "comp_test_gt.log",             # local model predictions vs GT
+    "local_train_labels": "comp_test_inferred.log",  # local model predictions vs inferred labels
+    "merged_gt": "comp_merged_test_gt.log",     # merged model predictions vs GT
+    "merged_train_labels": "comp_merged_inferred_gt.log",  # merged vs inferred
+}
+
+
+def rates(tp, fp, tn, fn):
+    """TPR/TNR/precision/recall/FPR/FNR from a confusion tuple (None-safe)."""
+    if tp is None:
+        return {k: None for k, _ in RATIOS}
+    return {
+        "tpr": (tp / (tp + fn)) if (tp + fn) else None,
+        "tnr": (tn / (tn + fp)) if (tn + fp) else None,
+        "precision": (tp / (tp + fp)) if (tp + fp) else None,
+        "recall": (tp / (tp + fn)) if (tp + fn) else None,
+        "fpr": (fp / (fp + tn)) if (fp + tn) else None,
+        "fnr": (fn / (fn + tp)) if (fn + tp) else None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -242,21 +285,79 @@ class FederatedMetricsParser:
     def parse_merging_data(self):
         data = []
         header_re = re.compile(r"---\s+merge_(\d+)\s+\|\s+(\d+)\s+peers\s+---")
-        peer_re = re.compile(r"peer=([\w-]+)\s+\|\s+L2_dist=([\d.]+)\s+\|\s+L2_norm=([\d.]+)")
+
+        def num(pat, line):
+            m = re.search(pat, line)
+            return float(m.group(1)) if m else None
+
+        def word(pat, line):
+            m = re.search(pat, line)
+            return m.group(1) if m else None
+
         current = None
         for line in self._read_last("merging_data.log"):
             h = header_re.match(line)
             if h:
                 if current is not None:
                     data.append(current)
-                current = {"merge_num": int(h.group(1)), "num_peers": int(h.group(2)), "peers": []}
+                current = {"merge_num": int(h.group(1)), "num_peers": int(h.group(2)),
+                           "peers": [], "merged_vs_own": None}
                 continue
-            p = peer_re.match(line)
-            if p and current is not None:
-                current["peers"].append({"peer": p.group(1), "l2_dist": float(p.group(2))})
+            name = word(r"peer=([\w-]+)", line)
+            if name and current is not None:
+                current["peers"].append({
+                    "peer": name,
+                    "l2_dist": num(r"L2_dist=([\d.]+)", line),
+                    "l2_norm": num(r"L2_norm=([\d.]+)", line),
+                    "own_norm": num(r"own_norm=([\d.]+)", line),
+                    "recv_norm": num(r"recv_norm=([\d.]+)", line),
+                })
+                continue
+            if "merged_vs_own" in line and current is not None:
+                current["merged_vs_own"] = {
+                    "l2_dist": num(r"L2_dist=([\d.]+)", line),
+                    "l2_norm": num(r"L2_norm=([\d.]+)", line),
+                }
         if current is not None:
             data.append(current)
         return data
+
+    def parse_comp_windowed(self, filename, vs_label):
+        """Parse comp_* logs into windows with TP/FP/TN/FN counts.
+
+        Two real formats exist in the wild:
+          - headered:   '--- window_3 | ... ---\n  pred vs GT: 1126 samples | ...'
+          - bare rows:  '  inferred vs GT: 1137 samples | ...' (merged comp logs)
+        """
+        header_re = re.compile(r"---\s+(\w+)_(\d+)\s+\|")
+        data_re = re.compile(
+            r"^[\s\w()]*?\w[^:]*:\s+(\d+)\s+samples\s+\|\s+Mal/Ben:\s+(\d+)/(\d+)"
+            r"\s+vs\s+(\d+)/(\d+)\s+\|\s+TP/FP/TN/FN:\s+(\d+)/(\d+)/(\d+)/(\d+)\s+\|\s+Acc:\s+([\d.]+)")
+        entries = []
+        cur = {"window_type": "window", "window_num": 0}
+        concrete = 0
+        for line in self._read_last(filename):
+            h = header_re.match(line)
+            if h:
+                cur = {"window_type": h.group(1), "window_num": int(h.group(2))}
+                continue
+            m = data_re.match(line.strip())
+            if not m:
+                continue
+            concrete += 1
+            e = dict(cur)
+            if e["window_num"] == 0:
+                e["window_num"] = concrete
+            e.update(vs=vs_label, n=int(m.group(1)),
+                     pred_mal=int(m.group(2)), pred_ben=int(m.group(3)),
+                     truth_mal=int(m.group(4)), truth_ben=int(m.group(5)),
+                     tp=int(m.group(6)), fp=int(m.group(7)),
+                     tn=int(m.group(8)), fn=int(m.group(9)),
+                     acc=float(m.group(10)),
+                     **rates(int(m.group(6)), int(m.group(7)),
+                             int(m.group(8)), int(m.group(9))))
+            entries.append(e)
+        return entries
 
 
 # --------------------------------------------------------------------------- #
@@ -360,9 +461,10 @@ class Visualizer:
 
     @staticmethod
     def _label(wt, wn):
+        # one legend/tick vocabulary across the suite
         if wt == "merge":
-            return f"M {wn}"
-        return f"W{wn}"
+            return f"merge {wn}"
+        return f"training {wn}"
 
     def summary(self):
         out = {"experiment": self.experiment, "base": str(self.base),
@@ -400,6 +502,13 @@ class Visualizer:
             p["cumulative_f1"] = self._f1(cum_tp, cum_fp, cum_fn)
             p["cumulative_fpr"] = self._fpr(cum_fp, cum_tn)
             p["cumulative_acc"] = self._acc(cum_tp, cum_fp, cum_tn, cum_fn)
+            # latest-window rates per model-type x label-source (comp_* logs)
+            p["metrics"] = {}
+            for combo, comp_file in COMBO_FILES.items():
+                entries = parser.parse_comp_windowed(comp_file, COMBO_META[combo]["label"])
+                if entries:
+                    last = entries[-1]
+                    p["metrics"][combo] = {rk: last.get(rk) for rk, _ in RATIOS}
             out["peers"][peer] = p
         return out
 
@@ -441,7 +550,13 @@ class Visualizer:
         elif name == "cumulative_accuracy":
             png = self._render(self._plot_cumulative_accuracy(peers))
         elif name == "merging_distances":
-            png = self._render(self._plot_merging_distances(peers[0] if peers else None))
+            png = self._render(self._plot_merging_distances(peers))
+        elif name == "peer_metrics":
+            png = self._render(self._plot_peer_metrics(peers))
+        elif name == "weights_magnitude":
+            png = self._render(self._plot_weights_magnitude(peers))
+        elif name == "peer_distance_normalized":
+            png = self._render(self._plot_peer_distance_normalized(peers))
         if png is not None:
             if len(_CHART_CACHE) >= _CHART_CACHE_MAX:
                 _CHART_CACHE.pop(next(iter(_CHART_CACHE)))
@@ -519,7 +634,7 @@ class Visualizer:
         Legend is deduplicated (one entry per peer + style)."""
         fig, axm = plt.subplots(figsize=(14, 8))
         axl = axm.twinx()
-        palette = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:brown"]
+        palette = PEER_PALETTE
         kept = False
         acc_legend_done = False
         batch_legend_done = False
@@ -567,8 +682,8 @@ class Visualizer:
         h1, l1 = axm.get_legend_handles_labels()
         h2, l2 = axl.get_legend_handles_labels()
         axm.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8, ncols=2)
-        axm.set_title(f"{'Merged (federated)' if kind == 'merged' else 'Local'} Training — "
-                      f"Accuracy & Loss by window — {self.experiment}")
+        kind_label = ("Merged (federated) model" if kind == "merged" else "Local model")
+        axm.set_title(f"{kind_label} training over windows — using train labels — {self.experiment}")
         axm.set_ylim(0, 1.15)
         axl.set_ylim(bottom=0)
         axm.grid(True, alpha=0.25)
@@ -634,7 +749,7 @@ class Visualizer:
             return fig
         ax.set_xlabel("Training window")
         ax.set_ylabel("Cumulative score")
-        ax.set_title(f"Cumulative Accuracy / F1 (local) — {self.experiment}")
+        ax.set_title(f"Cumulative Accuracy / F1 — local model, using train labels — {self.experiment}")
         ax.set_ylim(0, 1.15)
         ax.legend(loc="lower left", fontsize=8)
         ax.grid(True, alpha=0.3)
@@ -653,9 +768,9 @@ class Visualizer:
         n = len(present)
         fig, axes = plt.subplots(n, 1, figsize=(14, max(5, 3.4 * n)), squeeze=False)
         kinds = [
-            ("local full (15 ep)", "parse_local_train", "tab:blue", "o"),
-            ("local head fine-tune", "parse_local_head_train", "tab:orange", "s"),
-            ("merged head (federated)", "parse_merged_train", "tab:green", "D"),
+            ("local full — train labels", "parse_local_train", STAGE_COLORS["local"], "o"),
+            ("local head fine-tune — train labels", "parse_local_head_train", STAGE_COLORS["head"], "s"),
+            ("merged head — train labels", "parse_merged_train", STAGE_COLORS["merged"], "D"),
         ]
         kept_any = False
         for row, peer in enumerate(present):
@@ -741,22 +856,214 @@ class Visualizer:
                         markersize=4, label=label)
         ax.set_xlabel("Cumulative Flows Tested")
         ax.set_ylabel("Score")
-        ax.set_title(f"Local Testing Evolution — {peer} / {self.experiment}")
+        ax.set_title(f"Local model tested — using GT — {peer} / {self.experiment}")
         ax.set_ylim(0, 1.15)
         ax.legend(loc="lower left", fontsize=8)
         ax.grid(True, alpha=0.3)
         fig.tight_layout()
         return fig
 
-    def _plot_merging_distances(self, peer):
-        if not peer or peer not in self.parsers:
+    def _plot_merging_distances(self, peers):
+        """Per host peer (rows): raw L2 distance from own model to each peer's
+        model over merges, each target in its own persistent color; the
+        merged-vs-own distance is drawn as reference in gray."""
+        present = [p for p in peers if p in self.parsers]
+        if not present:
             return plt.subplots()[0]
-        merges = self.parsers[peer].parse_merging_data()
+        target_order = [p for p in peers]
+        target_color = {p: PEER_PALETTE[i % len(PEER_PALETTE)] for i, p in enumerate(target_order)}
+        n = len(present)
+        fig, axes = plt.subplots(n, 1, figsize=(14, max(5, 3.2 * n)), squeeze=False, sharex=True)
+        kept_any = False
+        for row, host in enumerate(present):
+            ax = axes[row][0]
+            merges = self.parsers[host].parse_merging_data()
+            if not merges:
+                ax.set_title(f"{host} — no merges logged", fontsize=10, loc="left")
+                continue
+            kept_any = True
+            ms = [m["merge_num"] for m in merges]
+            tgt_idx = {t: i for i, t in enumerate(target_order)}
+            for target in target_order:
+                if target == host:
+                    continue
+                ys = [None] * len(merges)
+                for i, m in enumerate(merges):
+                    for pt in m["peers"]:
+                        if pt["peer"] == target:
+                            ys[i] = pt["l2_dist"]
+                            break
+                if not any(v is not None for v in ys):
+                    continue
+                c = target_color[target]
+                ax.plot([m for m, v in zip(ms, ys) if v is not None],
+                        [v for v in ys if v is not None],
+                        "-", color=c, linewidth=2.0, marker="o", markersize=3.5,
+                        label=(f"own model → {target}" if row == 0 else None))
+            mvo = [m.get("merged_vs_own") for m in merges]
+            if any(v for v in mvo):
+                ax.plot([m["merge_num"] for m, v in zip(merges, mvo) if v],
+                        [v["l2_dist"] for v in mvo if v],
+                        "--", color="#666666", linewidth=1.3, alpha=0.8,
+                        label=("merged (federated) vs own" if row == 0 else None))
+            ax.set_ylabel("L2 distance (raw)", fontsize=9)
+            ax.set_title(f"{host}", fontsize=10, loc="left")
+            ax.grid(True, alpha=0.25)
+        axes[-1][0].set_xlabel("Merge index")
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        if handles:
+            fig.legend(handles, labels, loc="upper right", fontsize=9)
+        fig.suptitle(f"Model weight distances over merges — {self.experiment}", fontsize=12)
+        if not kept_any:
+            plt.close(fig)
+            return fig
+        fig.tight_layout()
+        return fig
+
+    def _plot_peer_metrics(self, peers):
+        """Latest-window TPR/TNR/precision/recall/FPR/FNR per peer, all four
+        combos side by side: local/merged x (using GT | using train labels).
+        Data sources: comp_test_gt/inferred + comp_merged_test_gt/inferred."""
+        present = [p for p in peers if p in self.parsers]
+        if not present:
+            return plt.subplots()[0]
+        n = len(present)
+        fig, axes = plt.subplots(1, n, figsize=(max(12, 4.6 * n), 5.6), squeeze=False, sharey=True)
+        width = 0.2
+        xpos = np.arange(len(RATIOS))
+        combos_key = [k for k, _, _, _ in COMBOS]
+        kept_any = False
+        for ci, combo in enumerate(combos_key):
+            meta = COMBO_META[combo]
+            for col, peer in enumerate(present):
+                ax = axes[0][col]
+                entries = self.parsers[peer].parse_comp_windowed(
+                    COMBO_FILES[combo], meta["label"])
+                if not entries:
+                    continue
+                kept_any = True
+                last = entries[-1]
+                vals = [last.get(rk) for rk, _ in RATIOS]
+                xs = xpos + (ci - (len(combos_key) - 1) / 2) * width
+                ax.bar(xs, [v if v is not None else 0 for v in vals], width,
+                       color=meta["color"], edgecolor="white", linewidth=0.4,
+                       alpha=(1.0 if meta["ls"] == "-" else 0.65),
+                       label=meta["label"] if col == 0 else None)
+        if not kept_any:
+            plt.close(fig)
+            return fig
+        for col, peer in enumerate(present):
+            ax = axes[0][col]
+            ax.set_title(peer, fontsize=11)
+            ax.set_xticks(xpos)
+            ax.set_xticklabels([name for _, name in RATIOS], fontsize=9)
+            ax.set_ylim(0, 1.05)
+            ax.axhline(0.5, color="#bbbbbb", linewidth=0.7, linestyle=":")
+            ax.grid(True, axis="y", alpha=0.25)
+            if col == 0:
+                ax.set_ylabel("rate (latest window)")
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        if handles:
+            fig.legend(handles, labels, loc="upper right", fontsize=8.5, ncol=2)
+        fig.suptitle(
+            "Detection rates (latest window) — using GT vs using train labels — "
+            + self.experiment, fontsize=12)
+        fig.tight_layout(rect=(0, 0, 1, 0.93))
+        return fig
+
+    def _plot_weights_magnitude(self, peers):
+        """Weight-vector magnitude (distance to the zero vector) per peer over
+        merges. Depends on the FL writer logging `own_norm=` (own fc1 norm)
+        and `recv_norm=` per merge line; without those fields the figure states
+        exactly what telemetry is missing instead of faking numbers."""
+        present = [p for p in peers if p in self.parsers]
         fig, ax = plt.subplots(figsize=(13, 6))
-        unique = []
-        colors = ["#FF6B6B", "#4ECDC4", "#45B7D1"]
-        entries = [(m["merge_num"], pt["peer"], pt["l2_dist"])
-                   for m in merges for pt in m["peers"]]
+        kept = False
+        for i, peer in enumerate(present):
+            merges = self.parsers[peer].parse_merging_data()
+            xs, own = [], []
+            for m in merges:
+                ov = [pt for pt in m["peers"] if pt.get("own_norm") is not None]
+                if ov:
+                    xs.append(m["merge_num"])
+                    own.append(ov[0]["own_norm"])
+            if xs:
+                ax.plot(xs, own, "-o", color=PEER_PALETTE[i % len(PEER_PALETTE)],
+                        linewidth=2, markersize=4, label=f"{peer} own ||w||")
+                kept = True
+        if not kept:
+            ax.text(0.5, 0.55,
+                    "No weight-norm telemetry yet.\n\n"
+                    "The FL module currently logs only L2 distances per merge,\n"
+                    "not vector magnitudes. Enable magnitudes by adding\n"
+                    "`own_norm=`/`recv_norm=` to the merging_data writer\n"
+                    "(3-line patch; see notes). Then this plot shows size.",
+                    ha="center", va="center", fontsize=11, transform=ax.transAxes)
+            ax.set_xticks([]); ax.set_yticks([])
+        ax.set_title(f"Weight-vector magnitude — {self.experiment}")
+        ax.set_ylabel("distance to 0 (‖w‖)")
+        ax.set_xlabel("merge index")
+        if kept:
+            ax.grid(True, alpha=0.3); ax.legend(fontsize=9)
+        fig.tight_layout()
+        return fig
+
+    def _plot_peer_distance_normalized(self, peers):
+        """Are the models getting closer apart from vector size? Per host peer
+        (rows): size-normalized distance to each peer over merges — the logged
+        per-parameter L2 (L2/√n_params), plus exact cosine similarity when the
+        writer also provides own_norm=/recv_norm=."""
+        present = [p for p in peers if p in self.parsers]
+        if not present:
+            return plt.subplots()[0]
+        target_color = {p: PEER_PALETTE[i % len(PEER_PALETTE)] for i, p in enumerate(peers)}
+        n = len(present)
+        fig, axes = plt.subplots(n, 1, figsize=(14, max(5, 3.2 * n)), squeeze=False, sharex=True)
+        any_cos = False
+        for row, host in enumerate(present):
+            ax = axes[row][0]
+            merges = self.parsers[host].parse_merging_data()
+            ms = [m["merge_num"] for m in merges]
+            for target in peers:
+                if target == host:
+                    continue
+                vs = [pt for m in merges for pt in m["peers"] if pt["peer"] == target]
+                # careful: ys[i] should align with ms[i]; rebuild per merge index
+                ys_nm, ys_cos = [], []
+                for m in merges:
+                    rec = next((pt for pt in m["peers"] if pt["peer"] == target), None)
+                    if rec is None:
+                        ys_nm.append(None); ys_cos.append(None); continue
+                    ys_nm.append(rec["l2_norm"])
+                    on, rn = rec.get("own_norm"), rec.get("recv_norm")
+                    if on and rn and on > 0 and rn > 0:
+                        val = 1.0 - (rec["l2_dist"] ** 2) / (on ** 2 + rn ** 2)
+                        ys_cos.append(max(-1.0, min(1.0, val)))
+                    else:
+                        ys_cos.append(None)
+                c = target_color[target]
+                if any(v is not None for v in ys_nm):
+                    xs = [m for m, v in zip(ms, ys_nm) if v is not None]
+                    ax.plot(xs, [v for v in ys_nm if v is not None], "-", color=c,
+                            linewidth=2.0, marker="o", markersize=3.5,
+                            label=(f"→ {target} (L2/√n, size-normalized)" if row == 0 else None))
+                if any(v is not None for v in ys_cos):
+                    any_cos = True
+                    xs = [m for m, v in zip(ms, ys_cos) if v is not None]
+                    ax.plot(xs, [v for v in ys_cos if v is not None], ":", color=c,
+                            linewidth=2.2, marker="D", markersize=4,
+                            label=(f"→ {target} (cosine similarity)" if row == 0 else None))
+            ax.set_title(f"{host}", fontsize=10, loc="left")
+            ax.set_ylabel("normalized distance", fontsize=9)
+            ax.grid(True, alpha=0.25)
+        axes[-1][0].set_xlabel("Merge index")
+        handles, labels = axes[0][0].get_legend_handles_labels()
+        if handles:
+            fig.legend(handles, labels, loc="upper right", fontsize=8.5)
+        note = "" if any_cos else "  (cosine similarity activates once the FL writer logs own_norm=/recv_norm=)"
+        fig.suptitle(f"Peer convergence, size-independent — {self.experiment}{note}", fontsize=12)
+        fig.tight_layout(rect=(0, 0, 1, 0.95))
+        return fig
         if not entries:
             plt.close(fig)
             return fig
