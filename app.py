@@ -58,6 +58,22 @@ ACTIVE_LOCK = threading.Lock()
 # env_id -> {'thread': threading.Thread, 'stop': threading.Event()} driving a run.
 ACTIVE = {}
 
+BAKE_LOCK = threading.Lock()
+BAKE_STATE = {'running': False, 'started_at': None, 'finished_at': None,
+              'result': None, 'error': None}
+
+
+def bake_worker():
+    try:
+        result = bake_all()
+        with BAKE_LOCK:
+            BAKE_STATE.update({'running': False, 'result': result, 'finished_at': now_iso()})
+    except Exception as exc:  # noqa: BLE001
+        with BAKE_LOCK:
+            BAKE_STATE.update({'running': False, 'result': None,
+                               'error': str(exc), 'finished_at': now_iso()})
+
+
 SERVER = None
 INDEX_HTML = None
 
@@ -1120,9 +1136,12 @@ class RunnerHandler(BaseHTTPRequestHandler):
             return
         if path == '/api/bake':
             status, payload = topo_request('GET', '/api/images')
+            with BAKE_LOCK:
+                job = dict(BAKE_STATE)
             self.send_json(200, {
                 'federation': payload.get('images', payload) if status == 200 else {},
                 'attacker': docker_ok(['image', 'inspect', ATTN_IMAGE]),
+                'job': job,
             })
             return
         self.send_json(404, {'error': 'Not found'})
@@ -1205,7 +1224,20 @@ class RunnerHandler(BaseHTTPRequestHandler):
             self.send_json(400, {'error': f'unknown action {action}'})
             return
         if path == '/api/bake':
-            self.send_json(200, bake_all())
+            # Multi-GB image builds can run for tens of minutes. Run them in a
+            # background job and answer immediately instead of holding an HTTP
+            # request open (browsers abort and the UI then can't JSON-parse
+            # the empty response — the old confusing failure mode).
+            with BAKE_LOCK:
+                if BAKE_STATE['running']:
+                    self.send_json(409, {'error': 'bake already running',
+                                         'job': dict(BAKE_STATE)})
+                    return
+                BAKE_STATE.update({'running': True, 'started_at': now_iso(),
+                                   'finished_at': None, 'result': None, 'error': None})
+            threading.Thread(target=bake_worker, daemon=True).start()
+            with BAKE_LOCK:
+                self.send_json(202, {'job': dict(BAKE_STATE)})
             return
         self.send_json(404, {'error': 'Not found'})
 
@@ -1288,7 +1320,7 @@ for (const n of CHARTS) {
   const im = document.createElement('img'); im.id = 'c-'+n; im.alt = n;
   f.appendChild(c); f.appendChild(im); grid.appendChild(f);
 }
-async function api(p,o){const r=await fetch(p,o);const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j;}
+async function api(p,o){const r=await fetch(p,o);const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){throw new Error('bad response (HTTP '+r.status+'): '+t.slice(0,140))}if(!r.ok)throw new Error(j.error||r.statusText);return j;}
 async function tickFast(){
   try{
     const j = await api('/api/envs/'+id);
@@ -1425,7 +1457,11 @@ INDEX_HTML = r"""<!doctype html>
 
   async function api(url, opts) {
     const r = await fetch(url, opts);
-    const j = await r.json();
+    const t = await r.text();
+    let j;
+    try { j = JSON.parse(t); } catch (e) {
+      throw new Error('bad response (HTTP ' + r.status + '): ' + t.slice(0, 140));
+    }
     if (!r.ok) throw new Error(j.error || 'request failed');
     return j;
   }
@@ -1558,13 +1594,27 @@ INDEX_HTML = r"""<!doctype html>
   }
 
   async function bakeAll() {
-    $('#bakeMsg').textContent = 'Baking federation + attacker images...';
-    try {
-      const r = await api('api/bake', { method: 'POST' });
-      $('#bakeMsg').textContent = 'attacker built=' +
-        (r.attacker && r.attacker.built ? 'yes' : 'no') +
-        '; federation: ' + JSON.stringify(r.federation.log || r.federation);
-    } catch (e) { $('#bakeMsg').textContent = 'Error: ' + e.message; }
+    $('#bakeMsg').textContent = 'Bake starting in background...';
+    try { await api('api/bake', { method: 'POST' }); }
+    catch (e) { $('#bakeMsg').textContent = 'Error: ' + e.message; return; }
+    const t0 = Date.now();
+    const iv = setInterval(async () => {
+      try {
+        const r = await api('api/bake');
+        const jb = r.job || {};
+        if (jb.running) {
+          $('#bakeMsg').textContent = 'Baking in background... ' +
+            Math.round((Date.now() - t0) / 1000) + 's so far (safe to leave this tab)';
+          return;
+        }
+        clearInterval(iv);
+        if (jb.error) { $('#bakeMsg').textContent = 'Error: ' + jb.error; return; }
+        const rr = jb.result || {};
+        $('#bakeMsg').textContent = 'attacker built=' +
+          (rr.attacker && rr.attacker.built ? 'yes' : 'no') +
+          '; federation: ' + JSON.stringify(rr.federation && (rr.federation.log || rr.federation));
+      } catch (e) { $('#bakeMsg').textContent = 'Error: ' + e.message; clearInterval(iv); }
+    }, 4000);
   }
 
   $('#create').addEventListener('click', createEnv);
