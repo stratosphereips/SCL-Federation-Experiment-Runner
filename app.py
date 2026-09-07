@@ -349,6 +349,40 @@ def inspect_networks(container):
     return res.stdout.split()
 
 
+def resolve_malicious_ips(env, topology):
+    """Compute the IPs that must be labeled malicious at runtime for this env:
+    the attack pivot's sim-LAN address (where Aracne executes from) and every
+    static attacker's sim-LAN address. Skips control planes (attack-net,
+    playground)."""
+    targets = ([env['pivot']] if env.get('pivot') else []) + \
+        find_static_attackers(env['containers'], topology)
+    ips = []
+    for c in targets:
+        if not c or any(c == x for x in ips):
+            continue
+        for net, ip in container_addresses(c).items():
+            if net in ('bridge', ATTACK_NET, 'playground-net'):
+                continue
+            if ip and ip not in ips:
+                ips.append(ip)
+    return sorted(set(ips))
+
+
+def inject_malicious_ip_rules(env, ips):
+    """Write one shared attack-IP rule file into every SLIPS peer (identical
+    content everywhere: the experiment's single source of truth). The fl GT
+    path reloads it per mtime, so no restarts are needed."""
+    for c in env.get('peers', []):
+        hn = container_hostname(c) or ''
+        if not hn.startswith('slips-'):
+            continue
+        body = ''.join(f'{ip}\n' for ip in ips)
+        docker(['exec', c, 'sh', '-c',
+                f"printf %s '{body}' > /opt/network-setup/simulated_attackers.txt"])
+        _record_event(env, 'attacker_ips', f'{hn}: malicious GT rules -> {", ".join(ips)}',
+                      peer=c)
+
+
 def find_static_attackers(containers, topology):
     # Static attackers = topology hosts with profile.role == 'attacker'
     # (the deterministic nmap device). Deterministic container name, mirroring
@@ -634,6 +668,16 @@ def run_experiment(env_id):
             env['pivot'] = find_pivot(env['containers'], topology)
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
         save_env(env)
+
+        # Runtime GT rules: one shared source of truth — the pivot's + static
+        # attackers' sim-LAN IPs written identically into every slips peer.
+        # The FL module reloads them (mtime) so no restart is needed.
+        try:
+            ips = resolve_malicious_ips(env, topology)
+            if ips:
+                inject_malicious_ip_rules(env, ips)
+        except Exception as exc:  # noqa: BLE001
+            _record_event(env, 'error', f'malicious GT rule injection failed: {exc}')
 
         baseline = _budget(env['experiment_def'], 'baseline_minutes', 30)
         attack = _budget(env['experiment_def'], 'attack_minutes', 60)
@@ -1120,8 +1164,9 @@ class RunnerHandler(BaseHTTPRequestHandler):
                             return
                         data = visualizer.chart(name, self.query('peer', None))
                         if data is None:
-                            self.send_json(404, {'error': 'no data for chart yet (logs not present)'})
-                            return
+                            data = visualizer.placeholder_png(
+                                f'{name} — no data for this chart yet',
+                                ['waiting for the first matching window/merge record'])
                         self.send_bytes(200, data, 'image/png')
                         return
                     self.send_json(200, visualizer.summary())
@@ -1333,7 +1378,18 @@ async function tickFast(){
       .join('\n');
   }catch(e){ document.getElementById('summary').innerHTML='<span class="err">visuals unavailable: '+e.message+'</span>'; }
 }
-function tickCharts(){ const t=Date.now(); for (const n of CHARTS){ document.getElementById('c-'+n).src='/api/envs/'+id+'/visuals/'+n+'.png?_='+t; } }
+function swapImg(el, url){
+  // preload new chart in a hidden Image; only swap the visible <img> AFTER the
+  // new bytes arrive, otherwise the frame flashes white every refresh tick.
+  if (!el) return;
+  const pre = new Image();
+  pre.onload = () => { el.src = url; };
+  pre.src = url;
+}
+function tickCharts(){
+  const t = Date.now();
+  for (const n of CHARTS){ swapImg(document.getElementById('c-'+n), '/api/envs/'+id+'/visuals/'+n+'.png?_='+t); }
+}
 tickFast(); tickCharts();
 setInterval(tickFast, 4000);
 setInterval(tickCharts, 8000);
@@ -1531,11 +1587,17 @@ INDEX_HTML = r"""<!doctype html>
       $('#events').textContent = (vs.events || [])
         .map(e => `${(e.ts||'').slice(11,19)} [${e.type}] ${e.msg}${e.peer ? ' (' + e.peer + ')' : ''}`)
         .join('\n');
+      function swapImg(el, url){
+        if (!el) return;
+        const pre = new Image();
+        pre.onload = () => { el.src = url; };
+        pre.src = url;
+      }
       const t = Date.now();
       ['timeline', 'local_training', 'merged_training', 'combined_training',
        'testing_evolution', 'cumulative_labels', 'cumulative_accuracy', 'merging_distances',
        'peer_metrics', 'weights_magnitude', 'peer_distance_normalized']
-        .forEach(n => { $('#v-' + n).src = 'api/envs/' + id + '/visuals/' + n + '.png?_=' + t; });
+        .forEach(n => { swapImg($('#v-' + n), 'api/envs/' + id + '/visuals/' + n + '.png?_=' + t); });
     } catch (e) {
       $('#visuals-summary').textContent = 'visuals unavailable: ' + e.message;
     }

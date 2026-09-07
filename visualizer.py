@@ -521,13 +521,47 @@ class Visualizer:
         buf.seek(0)
         return buf.getvalue()
 
+    _PLACEHOLDER_CACHE = {}
+
+    def placeholder_png(self, title, lines):
+        """Small calm 'waiting' PNG so the UI never sees blank whites or 404s
+        before the first training window exists."""
+        key = (title, tuple(lines))
+        if key in Visualizer._PLACEHOLDER_CACHE:
+            return Visualizer._PLACEHOLDER_CACHE[key]
+        fig, ax = plt.subplots(figsize=(11, 3.0), dpi=DPI)
+        ax.text(0.5, 0.6, title, ha="center", va="center", fontsize=13,
+                color="#5a6172", transform=ax.transAxes)
+        ax.text(0.5, 0.35, "\n".join(lines), ha="center", va="center",
+                fontsize=9.5, color="#8a93ad", transform=ax.transAxes)
+        ax.set_xticks([]); ax.set_yticks([])
+        for s in ax.spines.values():
+            s.set_color("#d7dbe8")
+        fig.tight_layout()
+        buf = self._save(fig)
+        out = buf
+        Visualizer._PLACEHOLDER_CACHE[key] = out
+        return out
+
+    def _save(self, fig):
+        buf = BytesIO()
+        fig.savefig(buf, format='png', bbox_inches='tight')
+        plt.close(fig)
+        data = buf.getvalue()
+        buf.close()
+        return data
+
     def chart(self, name, peer=None):
-        """Return PNG bytes for a named chart, or None if there's no data.
+        """Return PNG bytes for a named chart; a calm placeholder before any
+        training window exists (never a hard 404 for the early-run case).
 
         Cached by input-log signature; unchanged logs reuse the same PNG.
         """
         if not self.exists():
-            return None
+            return self.placeholder_png(
+                "waiting for telemetry…",
+                ["logs: base=" + str(self.base),
+                 "charts appear once the peers write their first window"])
         peers = [peer] if peer in self.parsers else self.peers
         sig = _logs_signature(self.parsers, peers)
         key = (str(self.base), tuple(sorted(peers)), name, peer)
