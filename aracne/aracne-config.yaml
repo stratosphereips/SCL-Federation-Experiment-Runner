@@ -32,9 +32,8 @@ default_target: connect
 planner_source: cesnet
 planner_model: deepseek
 
-summarizing: true
-summarizer_source: cesnet
-summarizer_model: deepseek
+# Summarizer disabled per spec: agent runs planner + interpreter only.
+summarizing: false
 
 interpreter_source: cesnet
 interpreter_model: kimi

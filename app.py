@@ -84,7 +84,7 @@ def manifest_hash(topology_id, experiment_def):
 def normalize_experiment_def(exp):
     """Validate/coerce the experiment definition with sane defaults."""
     exp = dict(exp or {})
-    exp['baseline_minutes'] = max(0, int(exp.get('baseline_minutes', 2)))
+    exp['baseline_minutes'] = max(0, int(exp.get('baseline_minutes', 30)))
     exp['attack_minutes'] = max(1, int(exp.get('attack_minutes', 10)))
     exp['monitor_minutes'] = max(0, int(exp.get('monitor_minutes', 5)))
     exp['aracne'] = bool(exp.get('aracne', False))
@@ -438,7 +438,42 @@ def connect_to_net(container, network, alias=None):
         docker(cmd)
 
 
-def connect_pivot_to_attacker(pivot, verify=True):
+def _attacker_ips(networks):
+    """All IPs the runner's attacker container has on the given networks."""
+    res = docker(['inspect', ATTN_CONTAINER])
+    if res.returncode != 0:
+        return []
+    try:
+        nets = json.loads(res.stdout)[0].get('NetworkSettings', {}).get('Networks', {})
+    except (TypeError, ValueError, IndexError):
+        return []
+    out = []
+    for name in networks:
+        addr = (nets.get(name) or {}).get('IPAddress')
+        if addr:
+            out.append(addr)
+    return out
+
+
+def insert_pivot_backfire_rules(pivot, env=None):
+    """The Aracne agent works FROM the pivot — it must never dial back into the
+    machine it lives on (no self-attack, no accidental reverse traffic off-net).
+    Drop NEW outbound connections toward the attacker's addresses on the pivot;
+    ESTABLISHED flows keep working so the inbound SSH control channel from the
+    attacker is unaffected. Rules are prepended (insert) so they precede the
+    local-net accepts, and are idempotent (checked first)."""
+    ips = _attacker_ips([ATTACK_NET, 'playground-net'])
+    for ip in ips:
+        probe = ('nft list chain inet aracne_fw output 2>/dev/null | '
+                 f'grep -q "ip daddr {ip} ct state new drop" || '
+                 f'nft insert rule inet aracne_fw output ct state new ip daddr {ip} drop')
+        docker(['exec', pivot, 'sh', '-c', probe])
+        if env:
+            _record_event(env, 'pivot_firewall', f'aracne-host {ip} now blocked outbound from pivot')
+    return ips
+
+
+def connect_pivot_to_attacker(pivot, verify=True, env=None):
     # Put both the static attacker and the pivot onto the secondary network so
     # Aracne reaches the pivot by hostname (the aracne-config.yaml target,
     # `host: connect`). Docker DNS on this net only knows container names, so
@@ -454,6 +489,7 @@ def connect_pivot_to_attacker(pivot, verify=True):
         # and drop the pivot endpoint from the network DB (DNS then SERVFAILs).
         res = docker(['exec', ATTN_CONTAINER, 'getent', 'hosts', hn])
         if res.returncode == 0 and res.stdout.strip():
+            insert_pivot_backfire_rules(pivot, env)
             return
         # Tear down any stale half-state and retry; last resort: restart the
         # pivot so its sandbox is rebuilt from the network DB.
@@ -585,7 +621,7 @@ def run_experiment(env_id):
         # attach the static attacker to the pivot over a secondary small network
         ensure_attacker_running()
         if env['pivot']:
-            connect_pivot_to_attacker(env['pivot'])
+            connect_pivot_to_attacker(env['pivot'], env=env)
         if stop.is_set():
             raise RuntimeError('stopped during setup')
 
@@ -599,9 +635,9 @@ def run_experiment(env_id):
         env['peers'] = [c for c in env['containers'] if c != env['pivot']]
         save_env(env)
 
-        baseline = _budget(env['experiment_def'], 'baseline_minutes', 2)
-        attack = _budget(env['experiment_def'], 'attack_minutes', 10)
-        monitor = _budget(env['experiment_def'], 'monitor_minutes', 5)
+        baseline = _budget(env['experiment_def'], 'baseline_minutes', 30)
+        attack = _budget(env['experiment_def'], 'attack_minutes', 60)
+        monitor = _budget(env['experiment_def'], 'monitor_minutes', 0)
 
         # baseline
         if not stop.is_set():
@@ -617,7 +653,7 @@ def run_experiment(env_id):
             if env.get('pivot'):
                 # Re-verify/repair the attack-net wiring before Aracne relies
                 # on it (self-heals deploy-time compose races; idempotent).
-                connect_pivot_to_attacker(env['pivot'])
+                connect_pivot_to_attacker(env['pivot'], env=env)
             # Static attackers stay gated during baseline so window 1 is benign;
             # release them exactly when Aracne goes live.
             for c in find_static_attackers(env['containers'], topology):
@@ -1341,9 +1377,9 @@ INDEX_HTML = r"""<!doctype html>
     <div class="row">
       <div><label>Name</label><input id="name" placeholder="my-run"></div>
       <div><label>Topology (baked config)</label><select id="topology"></select></div>
-      <div><label>Baseline (min)</label><input id="baseline" type="number" value="2" min="0" style="width:70px"></div>
-      <div><label>Attack (min)</label><input id="attack" type="number" value="10" min="1" style="width:70px"></div>
-      <div><label>Monitor (min)</label><input id="monitor" type="number" value="5" min="0" style="width:70px"></div>
+      <div><label>Baseline (min)</label><input id="baseline" type="number" value="30" min="0" style="width:70px"></div>
+      <div><label>Attack (min)</label><input id="attack" type="number" value="60" min="1" style="width:70px"></div>
+      <div><label>Monitor (min)</label><input id="monitor" type="number" value="0" min="0" style="width:70px"></div>
       <div><label>Aracne</label><input id="aracne" type="checkbox" checked></div>
       <div><label>Aracne delay (s)</label><input id="aracne_delay" type="number" value="0" min="0" style="width:70px"></div>
       <div><label>Action limit</label><input id="action_limit" type="number" value="100" min="1" style="width:70px"></div>
