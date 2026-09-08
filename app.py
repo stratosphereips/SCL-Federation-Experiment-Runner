@@ -1646,7 +1646,11 @@ INDEX_HTML = r"""<!doctype html>
     if (!confirm('Delete experiment "' + name + '" and remove ALL its local data '
       + '(results directory + experiment logs)?\nThis cannot be undone.')) return;
     api('api/envs/' + id + '/delete', { method: 'POST' })
-      .then(() => { closeDetail(false); loadEnvs(); })
+      .then(() => {
+        const d = $('#detail');
+        if (d && d.dataset && d.dataset.env === id) d.style.display = 'none';
+        loadEnvs();
+      })
       .catch(e => alert('Delete failed: ' + e.message));
   }
   function startEnv(id) { api('api/envs/' + id + '/start', { method: 'POST' }).then(loadEnvs); }
