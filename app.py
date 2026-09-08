@@ -1253,6 +1253,41 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 save_env(clone)
                 self.send_json(201, {'env': status_of(clone)})
                 return
+            if action == 'delete':
+                # remove the env record AND its local data: the result dir
+                # (<run_id> under RESULTS_DIR) and the live experiment log dir
+                # (EXPERIMENTS_ROOT/<slug> incl. .archived-* siblings).
+                if env.get('in_progress'):
+                    self.send_json(409, {'error': 'experiment is running — stop it first'})
+                    return
+                with ACTIVE_LOCK:
+                    if ACTIVE.get(env_id):
+                        self.send_json(409, {'error': 'experiment has an active thread — stop it first'})
+                        return
+                removed = {'env': env_id, 'results': None, 'logs': []}
+                run_id = env.get('run_id') or env_id
+                res_path = os.path.join(RESULTS_DIR, run_id)
+                if os.path.isdir(res_path):
+                    shutil.rmtree(res_path, ignore_errors=True)
+                    removed['results'] = res_path
+                log_slug = slugify(env.get('name') or env.get('topology_id')
+                                   or 'experiment')
+                try:
+                    for entry in os.listdir(EXPERIMENTS_ROOT):
+                        if entry == log_slug or entry.startswith(log_slug + '.archived-'):
+                            import shutil as _sh
+                            full = os.path.join(EXPERIMENTS_ROOT, entry)
+                            if os.path.isdir(full):
+                                _sh.rmtree(full, ignore_errors=True)
+                                removed['logs'].append(full)
+                except OSError:
+                    pass
+                try:
+                    os.remove(env_path(env_id))
+                except OSError:
+                    pass
+                self.send_json(200, {'deleted': removed})
+                return
             self.send_json(400, {'error': f'unknown action {action}'})
             return
         self.send_json(404, {'error': 'Not found'})
@@ -1517,12 +1552,15 @@ INDEX_HTML = r"""<!doctype html>
   async function loadEnvs() {
     const { envs } = await api('api/envs');
     $('#envlist').innerHTML = envs.map(e => {
+      const ctrlName = (e.name || e.id).replace(/"/g, '&quot;');
+      const deleteBtn = e.in_progress ? ''
+        : `<button style="background:#5a2124;color:#ff9aa0" onclick="delEnv('${e.id}', '${ctrlName}')">Delete</button>`;
       const ctl = e.in_progress
         ? `<button onclick="stopEnv('${e.id}')">Stop</button>`
         : e.status === 'idle' || e.status === 'failed'
-          ? `<button onclick="startEnv('${e.id}')">Start</button>`
+          ? `<button onclick="startEnv('${e.id}')">Start</button> ${deleteBtn}`
           : `<button onclick="rerunEnv('${e.id}')">Rerun</button>
-             <button onclick="collectEnv('${e.id}')">Collect</button>`;
+             <button onclick="collectEnv('${e.id}')">Collect</button> ${deleteBtn}`;
       return `
       <div class="env">
         <div><span class="name">${e.name}</span>
@@ -1604,6 +1642,13 @@ INDEX_HTML = r"""<!doctype html>
   }
 
   function stopEnv(id) { api('api/envs/' + id + '/stop').then(() => loadEnvs()); }
+  function delEnv(id, name) {
+    if (!confirm('Delete experiment "' + name + '" and remove ALL its local data '
+      + '(results directory + experiment logs)?\nThis cannot be undone.')) return;
+    api('api/envs/' + id + '/delete', { method: 'POST' })
+      .then(() => { closeDetail(false); loadEnvs(); })
+      .catch(e => alert('Delete failed: ' + e.message));
+  }
   function startEnv(id) { api('api/envs/' + id + '/start', { method: 'POST' }).then(loadEnvs); }
   function rerunEnv(id) { api('api/envs/' + id + '/rerun', { method: 'POST' }).then(() => loadEnvs()); }
   async function collectEnv(id) {
