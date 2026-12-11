@@ -157,22 +157,27 @@ python3 thesis_results.py
 
 regenerates `results/thesis/` in about a minute and a half (per-run scans are
 cached in `results/thesis/.cache/`). Running it twice on the same inputs gives
-byte-identical files. It needs:
+byte-identical files.
+
+The collected runs are not published, so it only runs where they exist, for
+example to check new runs. It needs:
 
 - the collected runs in `experiments/grid/runs/` and
-  `experiments/blocking/runs/` (outside git because of their size; on the
-  experiment machine, with a copy in the runner's results volume),
-- `run_ids_proposed.csv` (grid IDs 1-140) and
-  `experiments/blocking/results.jsonl` (the blocking run records, also outside
-  git; B1-B18 follow their order). The resulting ID of every run is in
+  `experiments/blocking/runs/`, and the blocking run records
+  `experiments/blocking/results.jsonl` (B1-B18 follow their order); none of
+  them are in this repository,
+- `run_ids_proposed.csv` (grid IDs 1-140). The resulting ID of every run is in
   `results/thesis/data/run_ids.csv`,
-- the database `results/grid/results.sqlite`. It is not in git; rebuild it
-  from the per-window counts of every run, which are
+- the database `results/grid/results.sqlite`. It is not in git either; rebuild
+  it from the per-window counts of every run, which are
   (`results/grid/counts/`, `results/blocking/counts/`):
 
   ```
   python3 results.py fromcounts --sweep grid
   ```
+
+What the repository does hold: the per-window counts of every run, the results
+in `results/thesis/`, and every script that produced them.
 
 `results.py`, `deferral_eval.py` (label delay and label flips) and
 `experiments/blocking/blocking_analysis.py` (time to block, false blocks) are
@@ -206,9 +211,8 @@ python3 -m pytest tests -q
 
 checks the analysis code on synthetic data and on the grid database, which
 the tests rebuild from `results/grid/counts/`; two of those checks reproduce
-exact p-values of the thesis. Seven more checks read the collected runs
-(`experiments/*/runs/`) or exports made from them; they are skipped when those
-are not present.
+exact p-values of the thesis. Nothing is skipped and no collected run is
+needed.
 
 ## Other files
 

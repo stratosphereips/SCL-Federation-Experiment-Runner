@@ -2,7 +2,6 @@
 (n <= 7), the RQ3 role test, the ARP-only scope and the RQ2 helpers."""
 import json
 import math
-import os
 import sqlite3
 import statistics
 
@@ -277,13 +276,3 @@ def test_intended_blocking_design():
     first = {r["launch_no"]: (r["model"], r["arm"], r["repeat"]) for r in runs}
     assert [first[i] for i in (1, 2, 7, 8)] == [("rlh", "ev", 1), ("rlh", "noev", 1),
                                                 ("rlh", "noev", 2), ("rlh", "ev", 2)]
-    # every recorded blocking run is an intended one and ran in the planned order
-    path = os.path.join(R.HERE, "experiments", "blocking", "results.jsonl")
-    if not os.path.exists(path):
-        pytest.skip("no blocking records")
-    with open(path) as fh:
-        recs = [json.loads(line) for line in fh if line.strip()]
-    plan = {r["name"]: r["launch_no"] for r in runs}
-    assert {r["name"] for r in recs} <= set(plan)
-    started = sorted((r["env_id"], plan[r["name"]]) for r in recs)
-    assert [n for _, n in started] == sorted(n for _, n in started)

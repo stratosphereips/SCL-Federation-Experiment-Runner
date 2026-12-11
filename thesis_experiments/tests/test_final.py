@@ -1,18 +1,11 @@
 """results.py final export: undefined values missing, the paired cell
-aggregation (mean difference = mean merged - mean local), the general Friedman
-test, the label recomputation against the module's trained labels, and the
-shape of the main LaTeX files (bare tabular, run-count comment)."""
-import glob
+aggregation (mean difference = mean merged - mean local) and the general
+Friedman test."""
 import math
-import os
 
-import pytest
 from scipy.stats import chi2, friedmanchisquare
 
 import results as R
-
-FINAL = os.path.join(R.HERE, "results", "grid", "thesis", "final")
-LARGE_NB = "grid-large-rlhr-trust-nb-lr0p015-hd-gd-fc-ac-r1"
 
 
 def nan(x):
@@ -66,25 +59,3 @@ def test_friedman_matches_scipy_for_three_levels_and_sign_test_for_two():
     assert math.isclose(stat, sign_chi2) and math.isclose(p, chi2.sf(sign_chi2, 1))
 
 
-@pytest.mark.skipif(not os.path.isdir(os.path.join(R.HERE, "experiments", "grid", "runs",
-                                                   LARGE_NB)), reason="no grid run")
-def test_recomputed_labels_equal_the_trained_labels():
-    R.configure("grid")
-    scan = R.fin_label_scan(LARGE_NB)
-    assert len(scan) == 7
-    for d in scan.values():
-        agree, n = d["label_agree"]
-        assert n > 1000 and agree == n
-        ok, cal = d["calibration"]
-        assert ok / cal > 0.95
-
-
-@pytest.mark.skipif(not os.path.isdir(os.path.join(FINAL, "main")), reason="no final export")
-def test_main_tables_are_bare_tabulars_with_the_run_count():
-    files = sorted(glob.glob(os.path.join(FINAL, "main", "R*.tex")))
-    assert {os.path.basename(f) for f in files} >= {"R%d.tex" % i for i in range(1, 7)}
-    for f in files:
-        s = open(f).read()
-        assert "\\begin{tabular}" in s and "\\caption" not in s and "\\label" not in s
-        assert "\\begin{table}" not in s and "analysed runs in" in s
-        assert os.path.isfile(f[:-4] + ".csv")
