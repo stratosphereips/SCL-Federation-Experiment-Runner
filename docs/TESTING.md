@@ -1,88 +1,77 @@
-# Experiment Runner — Testing
+# Testing
 
-How to test the plugin (its own code + the dockers it bakes) without modifying
-SCL itself. Run these from either plugin repo.
-
-## 0. Quick plugin test suites (no Docker, hermetic)
+## Test suites (no Docker)
 
 ```bash
-# Runner: in-process HTTP server vs throwaway dir, docker/topology mocked,
-# plus the visualizer parser + chart smoke suite
-cd SCL-Federation-Experiment-Runner
-python3 -m pytest tests/ -q
+pip install numpy matplotlib pytest
 
-# Topology: backend/server/UI unit tests, docker mocked
-cd scl-network-topology-plugin
-python3 -m pytest tests/test_backend.py tests/test_server.py tests/test_ui.py -q   # 43 tests
+# runner: HTTP API, run lifecycle, scoring, FL presets, charts
+python3 -m pytest tests -q
+
+# thesis analysis code, on synthetic data; checks on the grid database are
+# skipped when it is missing
+python3 -m pytest thesis_experiments/tests -q
 ```
 
-These never touch real Docker, `/app/data`, or the live topology API.
+The runner tests start the HTTP server in-process with a throwaway data
+directory. Docker and the topology plugin are mocked, and a test that would
+reach the real Docker daemon or the host's experiment logs fails instead.
 
-## 1. Validate all baked dockers are valid
+The topology plugin has its own suites; see its README.
 
-The topology plugin bakes three images. Build (or rebuild) each to prove the
-Dockerfiles parse and produce a working runtime.
+## Images
+
+The topology plugin builds the federation images; see the README's
+[Slips version](../README.md#slips-version) for the Slips one. To check what
+was built:
 
 ```bash
-# Static attacker (defined IN the topology repo — the new option)
-cd scl-network-topology-plugin
-docker build -f attacker/Dockerfile -t federation_network-attacker:latest attacker/
-
-# Service + SLIPS: the topology plugin builds them from its own federation/
-# sources; SLIPS from the head of its SLIPS_BRANCH (or a given sha)
-./build-images.sh            # or: curl -X POST http://127.0.0.1:9002/api/images/build
-docker images | grep federation_network-   # all three present
+docker images | grep federation_network-     # slips, service, attacker
+docker inspect -f '{{index .Config.Labels "org.stratosphere.slips.commit"}}' \
+  federation_network-slips:latest            # the Slips commit inside
 ```
 
-Smoke-test the static attacker image:
+A quick check of the static attacker image:
 
 ```bash
-docker run --rm --cap-add NET_RAW --cap-add NET_ADMIN \
-  -e TARGET_SUBNET=10.77.1.0/24 federation_network-attacker:latest \
-  sh -c 'sleep 2; head -3 /var/log/static_attacker/nmap_*.log'
-# expect the "[static-attacker] ... scanning ..." header, then nmap output
+docker run -d --name sa-test --cap-add NET_RAW --cap-add NET_ADMIN \
+  -e TARGET_SUBNET=10.77.1.0/24 -e ATTACK_INTERVAL=10 federation_network-attacker:latest
+docker exec sa-test touch /tmp/start_static_attacker
+sleep 15; docker exec sa-test sh -c 'head -5 /var/log/static_attacker/nmap_*.log'
+docker rm -f sa-test
 ```
 
-## 2. Manual full experiment (with SCL, plugin-side)
+The log starts with the `[static-attacker]` header, then the first host
+discovery.
 
-1. Start SCL + both plugins (see READMEs). Build the images (`#1` above).
-2. **Topology plugin** UI: author a topology with ≥1 SLIPS peer, the Aracne
-   pivot (`attacker_pivot`), and one **Static attacker** node on a network. Save.
-3. **Runner plugin** UI:
-   - fields: name, baseline/attack/monitor minutes, `aracne` on, `action_limit`
-   - **Create + start**.
-4. Watch in real time:
-   - **Metrics** table (CPU/mem per container) and **Status** badge/phases.
-   - **Visuals** panel: 8 charts refresh every ~3 s; the timeline shows
-     lifecycle events (device started, phase, Aracne start/restart).
-   - **Lifecycle events** log.
-   - **Logs** (Aracne) tail.
-5. On the host, logs are being written live:
-   `ls -l /var/lib/scl-experiments/<experiment>/<peer>/slips /var/lib/scl-experiments/<experiment>/<peer>/slips_output`
-6. Finish: **Collect** writes the result dir; **Stop** aborts the run.
+## A full experiment by hand
 
-Expected: device states flip `deploying → running(baseline→attack→monitor) →
-finished`; visuals populate as windows/merges appear; Aracne restarts (if they
-happen) appear in the lifecycle log + timeline; the mounted host dirs fill in
-real time.
+1. Start SCL with both plugins and build the images.
+2. In the topology plugin, make and save a topology with at least one Slips
+   peer, a pivot (`attacker_pivot`) and a static attacker.
+3. In the runner, create an experiment with short phases (for example
+   baseline 10, attack 15, monitor 5) and start it.
+4. Watch:
+   - the status go `deploying` → `running` (baseline → attack → monitor) →
+     `finished`;
+   - the events: `slips_image` with the expected commit, `attacker_ips`,
+     `phase`, `attacker_start`, then the finish steps;
+   - the charts fill as windows close and models merge: 12 joint charts and
+     7 per peer;
+   - the live logs grow on the host:
+     `ls -l <EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output`.
+5. When it finishes, check the result directory (see the README's
+   [Results](../README.md#results)) and `<EXPERIMENTS_ROOT>/<experiment>/plots/`.
 
-## Real end-to-end run (Aug 2026) — what was verified & one blocker
+A clean FL run leaves `federated_network_module/module_errors.log` empty.
 
-Ran on the dev server with both plugins rebuilt from current code (topology
-incl. `static-attacker` + `EXPERIMENTS_ROOT`; runner incl. 8-chart Visualizer):
+## After changing the visualizer
 
-- **Topology**: a `static-attacker` node normalized to `role=attacker` and
-  deployed; its container scanned its subnet (`nmap -sS -A`, 5-min loop).
-- **Log mounting**: the host dirs
-  `/var/lib/scl-experiments/<experiment>/<peer>/{slips,slips_output}` were
-  created by the topology deploy (bind-mounts work).
-- **Orchestration**: create → start → `deploying → running(baseline/attack) →
-  monitor → finished` ran end-to-end via the APIs.
-
-**Blocker (why visuals/log were empty):** the SLIPS peer container crashed at
-boot — its `go build p2p4slips` step needs the internet to fetch Go modules and
-the container's DNS failed (`proxy.golang.org: Temporary failure in name
-resolution`). Because SLIPS never booted, `slips_output/` stayed empty and the
-Visualizer had no logs. Fix direction: bake the `p2p4slips` binary (and vendor
-Go modules) into the slips image at build time instead of building on boot, or
-give the slips containers working outbound DNS/NAT.
+1. Run the test suites above.
+2. Render every chart over a real experiment directory: every joint chart
+   once and every per-peer chart for each peer must come back as a PNG.
+3. On a running control plane, fetch
+   `GET /api/envs/<id>/visuals/<chart>.png` for all charts and look at the
+   titles and legends.
+4. If what a log means has changed, update
+   [federation.md](federation.md) and the FL module's own README in Slips.

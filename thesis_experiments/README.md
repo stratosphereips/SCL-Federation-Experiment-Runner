@@ -5,8 +5,8 @@ thesis: the scripts that launched the 158 experiment runs, the analysis that
 turns them into tables and figures, and those tables and figures
 (`results/thesis/`).
 
-Nothing else is kept here. Earlier sweeps and one-off tools were removed when
-the results were final; they remain in the git history of this branch.
+Nothing else is kept here: earlier sweeps and one-off tools were removed
+when the results were final.
 
 ## What an experiment is
 
@@ -204,7 +204,4 @@ database that are skipped when it is missing (about four minutes).
 
 ## Other files
 
-- `MANIFEST.md`: the detailed working log of the experiments, the decisions
-  behind them and their dates. Written to be read by people and by coding
-  agents working in this folder.
 - `expdirs.py`: helper that locates `experiments/<name>/`.

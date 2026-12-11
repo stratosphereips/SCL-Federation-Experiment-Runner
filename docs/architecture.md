@@ -1,114 +1,77 @@
-# Experiment Runner — Architecture: metrics loop, UI, and log mounting
+# Architecture: logs, live charts and run state
 
-How live metrics/visuals are produced and how the SLIPS logs reach the host, so
-the dashboard can show them in real time.
+How the Slips logs reach the host while a run goes on, how the live charts
+are produced from them, and where the state of a run is kept. Settings and
+environment variables are listed in the [README](../README.md#configuration).
 
-## 1. Config the plugin reads
+## Code
 
-The runner reads configuration from **environment variables** (set on the
-control-plane container) plus a **per-experiment definition** (`experiment_def`).
+- `app.py`: the HTTP API and UI, the experiment records, the run
+  (`run_experiment`: setup, phases, finish), result collection
+  (`collect_results`) and the overall score.
+- `visualizer.py`: parsers for the FL module's logs and the `Visualizer`,
+  which renders the charts as PNG.
+- `aracne/`: the Aracne container (Dockerfile, entrypoint, config).
+- `docker-compose.yml`: the control plane and the Aracne container; mounts
+  the Docker socket and `EXPERIMENTS_ROOT` into the control plane.
 
-Environment:
+## Logs on the host
 
-| Var | Meaning | Default |
-|-----|---------|---------|
-| `TOPOLOGY_API_URL` | hostname of the topology plugin control plane | `http://scl-plugin-network-topology-control-plane:9002` |
-| `DATA_DIR` | persistent storage (envs, results) | `/app/data` |
-| `EXPERIMENTS_ROOT` | host base for live SLIPS logs (must equal topology plugin's) | `/var/lib/scl-experiments` |
-| `ARCHIVE_EXPORT_TIMEOUT_S` | per-container `docker export` abort limit during the finish archive | `1200` (20 min) |
+Slips writes its main log to `/var/log/slips` and its output (alerts, the
+`federated_network_module/` logs, its database) to `/var/log/slips_output`.
+When the topology plugin deploys a topology for the runner, it bind-mounts
+these two directories of every Slips peer to the host, and nothing else:
 
-Per-experiment (`experiment_def`, normalized by `normalize_experiment_def`):
+```
+<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips          <- /var/log/slips
+<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output   <- /var/log/slips_output
+```
 
-| Field | Meaning |
-|-------|---------|
-| `baseline_minutes` | pre-attack collection (`>=0`) |
-| `attack_minutes` | Aracne attack window (`>=1`) |
-| `monitor_minutes` | post-attack window (`>=0`) |
-| `aracne` | bool — run Aracne (LLM attacks via pivot) |
-| `aracne_delay` | seconds to wait after attack start before Aracne begins |
-| `action_limit` | Aracne max actions (`>=1`) |
+`<experiment>` is the `log_name` the runner sends (the experiment name) and
+`<peer>` is the peer's hostname (`slips-1`, …). Because they are bind
+mounts, every write by Slips is on the host at once.
 
-## 2. Log mounting (real-time host logs)
+The control plane mounts the same `EXPERIMENTS_ROOT`, so the visualizer and
+`collect` read the host files directly. `collect` falls back to `docker cp`
+when a peer's mount is missing.
 
-- SLIPS writes its runtime logs to `/var/log/slips` (main `slips.log`) and
-  `/var/log/slips_output` (its `-o` output: alerts, `federated_network_module`,
-  plots).
-- When the **topology plugin** deploys the topology, it bind-mounts **only those
-  two dirs** per slips peer to the host:
+## Live charts
 
-  ```
-  <EXPERIMENTS_ROOT>/<experiment>/<peer>/slips          <- /var/log/slips
-  <EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output   <- /var/log/slips_output
-  ```
+There is no aggregation loop on the server. The browser polls, and every
+request reads the current logs and answers from them.
 
-  where `<experiment>` is the `log_name` the runner sends (`= experiment name`)
-  and `<peer>` is the device hostname (`slips-1`, …). Nothing else from the
-  container is mounted.
-- Docker auto-creates the host dirs; because they're bind-mounts, **every write
-  by SLIPS lands on the host in real time** (files grow live — no end-of-run
-  `docker cp` for SLIPS).
-- The **runner control plane also mounts `EXPERIMENTS_ROOT`** (`docker-compose.yml`),
-  so `collect` and the `Visualizer` read those host files directly.
+**Browser.** The detail panel refreshes every 3 seconds (the list every 5).
+Each refresh fetches the experiment's status, `docker stats` metrics, the
+`/visuals` JSON summary and the Aracne log tail, then points every chart's
+`<img>` at `/api/envs/<id>/visuals/<chart>.png?_=<timestamp>`; the timestamp
+makes the browser fetch a fresh image. The live page (`/api/envs/<id>/live`)
+does the same, its numbers every 4 seconds and its charts every 8.
 
-## 3. Metrics / visuals loop — how it works
+**Server.** `make_visualizer(env)` builds a `Visualizer` over the peers'
+`slips_output/` directories. `Visualizer.chart(name, peer)` parses the FL
+module's logs, renders the chart with matplotlib and returns PNG bytes.
+Logs are read from their end, at most the last 4 MB, except the scoring logs
+and `sofar_test.jsonl`, which are read in full. Rendered charts are cached
+under a signature of their input files (name, modification time, size), so
+repeated polls are cheap and a changed log always gives a new chart.
 
-There is **no server-side aggregation loop**. The browser drives everything by
-polling stateless endpoints; each request re-reads the tail of the live log
-files and renders fresh.
+The `/visuals` JSON lists the joint and the per-peer chart names
+(`joint_charts`, `peer_charts`), so the pages build the chart grid for
+however many peers there are. The charts themselves are described in
+[federation.md](federation.md#charts).
 
-**Browser side (the "loop"):**
-- The detail view calls `refreshDetail(envId)` every **3 s** (and the env list
-  every 5 s).
-- Each tick fetches, in parallel:
-  - `GET /api/envs/<id>` → status, phase, elapsed
-  - `GET /api/envs/<id>/metrics` → `docker stats` snapshot (CPU/mem table)
-  - `GET /api/envs/<id>/visuals` → JSON summary (per-peer trains/merges/alerts,
-    last loss/acc/F1/FPR, cumulative mal/ben, **lifecycle events**)
-  - `GET /api/envs/<id>/logs?container=aracne` → Aracne log tail
-- It then points each chart `<img>` at
-  `GET /api/envs/<id>/visuals/<chart>.png?_=<timestamp>`. The `?_=` param
-  **cache-busts** so the browser re-fetches a fresh PNG every tick.
+## State of a run
 
-**Server side (stateless render):**
-- `make_visualizer(env)` builds a `Visualizer` rooted at
-  `<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output/output`.
-- `Visualizer.chart(name, peer)` reads `federated_network_module/*` (logs
-  **tail-bounded**, last ~4 MB; plus `weights/merge_XXXX.npz` when the
-  patched FL module writes them), parses with the federated parser, renders a
-  matplotlib figure, and returns PNG **bytes** from a small signature-validated
-  process cache — so repeated polls are cheap but always reflect the live logs.
-- Chart registry (canonical list in README → *Live visuals*): joint charts
-  rendered once (`timeline`, `joint_metrics`, `fleet_local_vs_merged`,
-  `local_training`, `merged_training`, `cumulative_labels`,
-  `cumulative_accuracy`, `merging_distances`, `finetune_undo`,
-  `weights_magnitude`,
-  `weights_correlation`, `weights_pca`); peer charts repeated per peer via
-  `?peer=<name>` (`peer_timeline`, `peer_metrics`, `local_vs_merged`,
-  `local_vs_merged_windows`, `sofar_local_vs_merged`, `label_quality`,
-  `batch_summary`). The `/visuals` JSON summary advertises both lists
-  (`joint_charts`, `peer_charts`) so the pages build the `<img>` grid
-  dynamically for however many peers exist.
-- `sofar_test.jsonl` (read in full by `parse_sofar`, part of the render-cache
-  signature): per training close, model and scope, the confusion of the model
-  on all traffic so far — training flows included, so optimistic; it feeds
-  `sofar_local_vs_merged` and `overall_score()["sofar"]`, next to (not instead
-  of) the honest `*_test*.log` streams.
-
-## 4. Status on devices
-
-- The runner tracks `env.status` (`idle|deploying|running|finished|failed|stopped`),
-  the current `phase`, and per-container info via `docker stats`.
-- **Lifecycle events** (`device_start`, `phase`, `aracne_start`, `aracne_restart`)
-  are recorded into the env by `run_experiment` (atomic writes) and shown both
-  in the **Lifecycle events** panel and overlaid on the timeline chart.
-- Docker `ps`/`inspect`/`stats`/`logs`/`exec` are run via the mounted
-  `docker.sock`, so the plugin never needs Docker installed inside SCL.
-
-## 5. Where this all lives
-
-- `visualizer.py` — parser + `Visualizer` (stateless PNG render).
-- `app.py` — env model, `run_experiment` (phases + events), `/api/...` endpoints,
-  `make_visualizer`, `collect_results`.
-- `docker-compose.yml` — mounts `docker.sock` + `EXPERIMENTS_ROOT` for the
-  control plane.
-- The topology plugin (`app.py`) — bind-mounts the slips logs at deploy time.
+- Each experiment is a JSON record in `$DATA_DIR/envs/<id>.json`: its
+  settings, `status` (`idle`, `deploying`, `running`, `finished`, `failed`,
+  `stopped`), current `phase`, containers, result directory and its list of
+  events. Records are written atomically.
+- A run is a thread inside the control plane. Stop sets an event the thread
+  checks between and during its steps.
+- `run_experiment` records every step as an event; the UI shows them as the
+  event list and as markers on the timeline charts.
+- The control plane runs `docker` commands (`ps`, `inspect`, `stats`, `exec`,
+  `pause`, `cp`, `export`, `stop`) against the host's Docker daemon through the
+  mounted socket. It only touches the deployed topology's own containers
+  (`scl-topology-<topology id>-*`) and its own Aracne container, never other
+  SCL containers.
