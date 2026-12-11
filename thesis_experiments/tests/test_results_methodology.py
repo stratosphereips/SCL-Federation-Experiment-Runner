@@ -11,9 +11,6 @@ from scipy.stats import wilcoxon
 
 import results as R
 
-GRID_DB = os.path.join(R.HERE, "results", "grid", "results.sqlite")
-
-
 # -- 1. significance level ------------------------------------------------------
 def test_alpha_is_001():
     assert R.ALPHA == 0.01
@@ -120,13 +117,13 @@ def test_role_pair_matches_direct_wilcoxon_and_holm_per_model():
         {r["holm_family"] for r in rows if r["label"] == "llh"}
 
 
-@pytest.mark.skipif(not os.path.isfile(GRID_DB), reason="no grid database")
-def test_role_pair_reproduces_the_throwaway_numbers():
+def test_role_pair_reproduces_the_throwaway_numbers(grid_db):
     """RLH, MCC over attack windows: raw p 5.723e-08 (conn) and 1.933e-04 (all),
     as computed before the test moved into results.py (Holm over the three
-    models then: 1.7e-7 and 5.8e-4)."""
+    models then: 1.7e-7 and 5.8e-4). The database is rebuilt from the counts in
+    git, so this also checks that rebuild against the original numbers."""
     R.configure("grid")
-    con = sqlite3.connect("file:%s?mode=ro" % R.DB, uri=True)
+    con = sqlite3.connect("file:%s?mode=ro" % grid_db, uri=True)
     for scope, p_raw, n in (("conn", 5.723e-08, 40), ("all", 1.933e-04, 40)):
         vals, keep, _, _ = R.thesis_values(con, scope, R.STATS_EXCLUDE["grid"])
         t = [r for r in R.thesis_tests(R.thesis_cells(vals, keep)) if r["family"] == "role_pair"
@@ -136,10 +133,9 @@ def test_role_pair_reproduces_the_throwaway_numbers():
                                                     rel=2e-3)
 
 
-@pytest.mark.skipif(not os.path.isfile(GRID_DB), reason="no grid database")
-def test_family_sizes_equal_tests_run_on_the_grid():
+def test_family_sizes_equal_tests_run_on_the_grid(grid_db):
     R.configure("grid")
-    con = sqlite3.connect("file:%s?mode=ro" % R.DB, uri=True)
+    con = sqlite3.connect("file:%s?mode=ro" % grid_db, uri=True)
     vals, keep, _, _ = R.thesis_values(con, "conn", R.STATS_EXCLUDE["grid"])
     tests = R.thesis_tests(R.thesis_cells(vals, keep))
     fam = {}

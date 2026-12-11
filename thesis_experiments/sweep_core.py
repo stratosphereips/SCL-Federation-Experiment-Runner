@@ -867,7 +867,8 @@ def run_one(c):
                     json.dump(events, fh, indent=1)
             except OSError as exc:
                 print(f'[sweep] events.json failed for {name}: {exc}', flush=True)
-        # refresh the results DB + report, commit/push it, mirror to /opt/data2
+        # refresh the results DB + report (no commit, no push, no mirror:
+        # committing the results is left to the user)
         try:
             import results
             print(f'[sweep] results: {results.update(sweep=PREFIX)}', flush=True)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Core-sweep results: one counts-only database, one report, two copies.
 
-    python3 results.py update                 ingest + report + git + backup
-    python3 results.py update --no-git --no-backup
+    python3 results.py update                 ingest + report
+    python3 results.py update --backup DIR    ... and mirror the sweep to DIR
+    python3 results.py fromcounts --sweep grid    rebuild results.sqlite from counts/ (git)
     python3 results.py report                 rebuild the report from the DB
     python3 results.py update --sweep varsweep    any sweep (default coresweep)
     python3 results.py stats --sweep grid     significance tests -> STATS.md
@@ -33,16 +34,19 @@ with malicious ground truth), last5 (the last 5 windows of each stream), all
 
 Outputs in results/coresweep/ (tracked in git): RESULTS.md, metrics_peer.csv,
 metrics_run.csv, metrics_topology.csv, runs.csv, peers.csv and counts/<run>.csv
-(the database as text). Each run folder also gets metrics.md. `update` then
-commits results/coresweep on the current branch, pushes it, and mirrors
-experiments/coresweep + results/coresweep to /opt/data2.
+(the database as text). Each run folder also gets metrics.md. `update` never
+commits or pushes anything: committing the outputs is left to the user. With
+`--backup DIR` it also mirrors experiments/<sweep> + results/<sweep> to DIR.
+
+`fromcounts` rebuilds results.sqlite from the counts/<run>.csv files alone
+(see db_from_counts), so the analysis runs without the collected run folders.
 
 Idempotent and locked, so the sweep hook and the watcher can both call it.
 
 `stats` (separate from `update`, needs scipy) tests from the same database
 whether federation helps and in which settings: merged - local per peer role,
 Wilcoxon signed-rank tests, Holm-adjusted. It writes STATS.md, stats_tests.csv
-and stats_cells.csv into results/<sweep>/; the next `update` commits them.
+and stats_cells.csv into results/<sweep>/.
 
 `thesis` (separate from `update`, needs scipy) writes the same analysed design
 for the thesis into results/<sweep>/thesis/<scope>/: LaTeX tables (booktabs,
@@ -54,6 +58,7 @@ import argparse
 import csv
 import fcntl
 import fnmatch
+import glob
 import hashlib
 import json
 import math
@@ -65,8 +70,6 @@ import subprocess
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
-BACKUP = "/opt/data2/svobojan-fl-thesis"
 SCHEMA_VERSION = 8  # bump when the tables change; the DB is rebuilt from the runs
 
 
@@ -6493,35 +6496,85 @@ def write_final(exclude=(), compare=None):
 
 
 # ---------------------------------------------------------------- publish --
-def git_publish(n_runs, expected):
-    rel = os.path.relpath(OUT, REPO)
-
-    def git(*args):
-        return subprocess.run(["git", "-C", REPO] + list(args), capture_output=True, text=True)
-    git("add", "--", rel)
-    if git("diff", "--cached", "--quiet", "--", rel).returncode == 0:
-        return "git: no change"
-    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    c = git("commit", "-m", "%s results: %d of %d runs" % (SWEEP_NAME, n_runs, expected),
-            "--", rel)
-    if c.returncode:
-        return "git: commit FAILED: " + (c.stdout + c.stderr)[-300:]
-    p = git("push", "origin", branch)
-    return "git: committed + pushed" if p.returncode == 0 else (
-        "git: committed, push FAILED: " + p.stderr[-200:])
-
-
-def backup():
-    if not os.path.isdir(os.path.dirname(BACKUP)):
-        return "backup: %s not available" % os.path.dirname(BACKUP)
+def backup(dest):
+    """Mirror experiments/<sweep> and results/<sweep> to dest (rsync)."""
+    if not os.path.isdir(dest):
+        return "backup: %s not available" % dest
     out = []
-    for src, dst in ((SWEEP, os.path.join(BACKUP, "experiments", SWEEP_NAME)),
-                     (OUT, os.path.join(BACKUP, "results", SWEEP_NAME))):
+    for src, dst in ((SWEEP, os.path.join(dest, "experiments", SWEEP_NAME)),
+                     (OUT, os.path.join(dest, "results", SWEEP_NAME))):
         os.makedirs(dst, exist_ok=True)
         r = subprocess.run(["rsync", "-a", "--exclude", "*-fedavg-*", "--exclude", ".lock",
                             src + "/", dst + "/"], capture_output=True, text=True)
         out.append("ok" if r.returncode == 0 else "FAILED " + r.stderr[-200:])
-    return "backup to %s: %s" % (BACKUP, ", ".join(out))
+    return "backup to %s: %s" % (dest, ", ".join(out))
+
+
+# Full names of the codes in run names (sweep_core.py MODELS, MERGES, BALANCING).
+MODEL_CLASSES = {"rlh": "random_projection_mlp", "llh": "simple_mlp",
+                 "rlhr": "random_projection_relu_mlp", "rlrlh": "random_projection_two_layer"}
+MERGE_RULES = {"avg": "average", "prox": "proximity", "trust": "trust_weighted",
+               "dist": "distance_weighted"}
+BALANCINGS = {"us": "undersample", "wt": "weighting", "nb": "none"}
+# Peer ids are the topology's host ids: slips-<variant>[-k] (small, large, the
+# repeats get -2, -3) or s1-s3 (medium: strong, middle, weak).
+MEDIUM_PEERS = {"s1": "strong", "s2": "middle", "s3": "weak"}
+
+
+def counts_variant(peer):
+    """The Slips variant of a peer id in counts/<run>.csv, or None."""
+    if peer in MEDIUM_PEERS:
+        return MEDIUM_PEERS[peer]
+    m = re.match(r"slips-(strong|middle|weak)(-\d+)?$", peer)
+    return m.group(1) if m else None
+
+
+def db_from_counts(sweep, db_path):
+    """Build a sweep's results.sqlite at db_path from results/<sweep>/counts/
+    alone: window_counts row for row, runs from the run names (parse_name),
+    peers from the peer ids (counts_variant). What only the run records held
+    is filled as the grid and blocking launchers set it: finetune_fc_layers 1
+    and finetune_adam 'copy' for every run (the -noft names leave the tags
+    out), local_epochs 15 + 5 without fine-tuning, run_seed = repeat; env_id,
+    orig_name and duration stay empty. For analysis only: `update` would drop
+    every run whose run folder is missing."""
+    cdir = os.path.join(HERE, "results", sweep, "counts")
+    files = sorted(glob.glob(os.path.join(cdir, "*.csv")))
+    if not files:
+        raise FileNotFoundError("no counts in %s" % cdir)
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    con = sqlite3.connect(db_path)
+    con.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
+    con.executescript(SCHEMA)
+    n_rows = 0
+    for f in files:
+        name = os.path.basename(f)[:-4]
+        meta = parse_name(name)
+        ft = 0 if meta["finetune"] == 0 else 1
+        con.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            name, None, "", meta["topology"], meta["model"], MODEL_CLASSES.get(meta["model"]),
+            meta["merge"], MERGE_RULES.get(meta["merge"]), meta["bal"],
+            BALANCINGS.get(meta["bal"]), ft, None, meta["repeat"], meta["repeat"], meta["lr"],
+            meta["merge_head"], 1, "copy", 15 if ft else 20, meta["scaler"] or "local",
+            "counts"))
+        peers = {}
+        with open(f, newline="") as fh:
+            for r in csv.DictReader(fh):
+                peers.setdefault(r["peer"], counts_variant(r["peer"]))
+                con.execute("INSERT INTO window_counts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    name, r["peer"], r["source"], r["scope"], int(r["window"]),
+                    int(r["pos_from_end"]), int(r["gt_mal"]), int(r["gt_ben"]),
+                    int(r["tp"]), int(r["fp"]), int(r["tn"]), int(r["fn"])))
+                n_rows += 1
+        unknown = sorted(p for p, v in peers.items() if not v)
+        if unknown:
+            raise ValueError("%s: no variant for peers %s" % (name, ", ".join(unknown)))
+        con.executemany("INSERT INTO peers VALUES (?,?,?)",
+                        [(name, p, v) for p, v in sorted(peers.items())])
+    con.commit()
+    con.close()
+    return "%s: %d runs, %d window rows from %s" % (db_path, len(files), n_rows, cdir)
 
 
 def connect():
@@ -6535,8 +6588,9 @@ def connect():
     return con
 
 
-def update(git=True, do_backup=True, sweep="coresweep"):
-    """Ingest, report and publish one sweep. Returns a one-line summary."""
+def update(sweep="coresweep", backup_dir=None):
+    """Ingest and report one sweep; mirror it to backup_dir when given. Never
+    commits or pushes. Returns a one-line summary."""
     configure(sweep)
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(OUT, ".lock"), "w") as lock:
@@ -6548,21 +6602,19 @@ def update(git=True, do_backup=True, sweep="coresweep"):
         con.close()
         msg = ["%s runs: %d of %d (changed %d, dropped %d)"
                % (SWEEP_NAME, present, expected, changed, dropped)]
-        if git:
-            msg.append(git_publish(present, expected))
-        if do_backup:
-            msg.append(backup())
+        if backup_dir:
+            msg.append(backup(backup_dir))
         return " | ".join(msg)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=["update", "report", "stats", "thesis", "rq2", "runs",
-                                    "chapter", "final"])
+                                    "chapter", "final", "fromcounts"])
     ap.add_argument("--compare", metavar="DIR", help="final: list the R1-R6 changes "
                     "against an earlier snapshot (thesis/final/snapshots/<n>runs)")
-    ap.add_argument("--no-git", action="store_true", help="skip commit + push")
-    ap.add_argument("--no-backup", action="store_true", help="skip the /opt/data2 mirror")
+    ap.add_argument("--backup", metavar="DIR",
+                    help="update: also mirror experiments/<sweep> + results/<sweep> to DIR")
     ap.add_argument("--sweep", default="coresweep", help="sweep prefix (default coresweep)")
     ap.add_argument("--scope", default="conn", choices=["conn", "all", "arp"],
                     help="stats/thesis: flows to score (default conn = the models' flows; "
@@ -6571,7 +6623,12 @@ def main():
                     help="stats/thesis: also exclude runs matching GLOB (adds to "
                     "STATS_EXCLUDE)")
     a = ap.parse_args()
-    if a.cmd == "report":
+    if a.cmd == "fromcounts":
+        configure(a.sweep)
+        if os.path.exists(DB):
+            ap.error("%s exists; move it aside to rebuild it from counts/" % DB)
+        print(db_from_counts(a.sweep, DB))
+    elif a.cmd == "report":
         configure(a.sweep)
         con = connect()
         report(con)
@@ -6597,7 +6654,7 @@ def main():
             print(write(con, a.scope, STATS_EXCLUDE.get(a.sweep, []) + a.exclude))
             con.close()
     else:
-        print(update(git=not a.no_git, do_backup=not a.no_backup, sweep=a.sweep))
+        print(update(sweep=a.sweep, backup_dir=a.backup))
 
 
 if __name__ == "__main__":

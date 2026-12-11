@@ -104,7 +104,8 @@ the experiment through the runner API (`RUNNER_API`, default
 `http://127.0.0.1:9003`) and the topology plugin API (`TOPOLOGY_API`, default
 `http://127.0.0.1:9002`), waits for it to finish, copies the run into
 `experiments/<sweep>/runs/<name>/` (`collect_runs.py`) and adds its counts to
-the results database (`results.py update`). Settings come from `SWEEP_*`
+the results database (`results.py update`). It never commits or pushes:
+committing new results is up to you. Settings come from `SWEEP_*`
 environment variables, listed in the docstring of `sweep_core.py`; the
 docstring opens with an older sweep design, the variables below it are
 current.
@@ -165,9 +166,13 @@ byte-identical files. It needs:
   `experiments/blocking/results.jsonl` (the blocking run records, also outside
   git; B1-B18 follow their order). The resulting ID of every run is in
   `results/thesis/data/run_ids.csv`,
-- the per-window counts of every run in `results/grid/counts/` and
-  `results/blocking/counts/`, from which the database `results.sqlite` is
-  rebuilt.
+- the database `results/grid/results.sqlite`. It is not in git; rebuild it
+  from the per-window counts of every run, which are
+  (`results/grid/counts/`, `results/blocking/counts/`):
+
+  ```
+  python3 results.py fromcounts --sweep grid
+  ```
 
 `results.py`, `deferral_eval.py` (label delay and label flips) and
 `experiments/blocking/blocking_analysis.py` (time to block, false blocks) are
@@ -199,8 +204,11 @@ The figures:
 python3 -m pytest tests -q
 ```
 
-checks the analysis code on synthetic data, plus a few checks on the grid
-database that are skipped when it is missing (about four minutes).
+checks the analysis code on synthetic data and on the grid database, which
+the tests rebuild from `results/grid/counts/`; two of those checks reproduce
+exact p-values of the thesis. Seven more checks read the collected runs
+(`experiments/*/runs/`) or exports made from them; they are skipped when those
+are not present.
 
 ## Other files
 
