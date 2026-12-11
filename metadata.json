@@ -2,6 +2,6 @@
   "id": "experiment-runner",
   "name": "Federation Experiment Runner",
   "description": "Run SLIPS federation experiments: bake images, deploy a saved topology (pivot included), drive baseline/attack/monitor phases, and watch realtime metrics and Aracne logs.",
-  "version": "0.3.0",
+  "version": "1.1.0",
   "ui_url": "http://scl-plugin-experiment-runner-control-plane:9003/"
 }

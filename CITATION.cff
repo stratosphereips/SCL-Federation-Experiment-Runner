@@ -8,6 +8,6 @@ authors:
       Stratosphere Laboratory, AIC, FEL, Czech
       Technical University in Prague
 title: "SCL Federation Experiment Runner"
-version: 0.1.0
-date-released: 2026-08-24
+version: 1.1.0
+date-released: 2026-12-11
 url: "https://github.com/stratosphereips/SCL-Federation-Experiment-Runner"

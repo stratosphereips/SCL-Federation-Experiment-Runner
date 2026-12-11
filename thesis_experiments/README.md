@@ -144,6 +144,15 @@ Things to know when repeating them:
   machine and are not used: the disturbed run above, a large run in which one
   peer received no flows after its first window, and six runs of an earlier
   RLH+LReLU variant.
+- `sweep_core.py` writes `experiments/<sweep>/README.md`, which ends with a
+  Provenance section. Its runner and topology plugin commits come from
+  `git log` in `~/stratocyberlab/plugins/experiment-runner` and
+  `~/stratocyberlab/plugins/network-topology`, the absolute path of SCL on the
+  thesis machine (`write_readme()` in `sweep_core.py`). If your SCL checkout
+  is somewhere else, those two lines stay empty and you have to note the
+  commits yourself. Nothing else uses this path: the runs and their results
+  are not affected. The Slips commit is read from the image label and is always
+  recorded.
 
 The feature scaler shipped in the Slips module was fitted with
 `fit_global_scaler.sh`, a wrapper that runs `fit_global_scaler.py` inside the

@@ -19,10 +19,11 @@ names, graceful SIGINT shutdown and a UI served through the dashboard.
 
 - A running SCL checkout (it provides the `playground-net` Docker network).
 - The Network Topology plugin from its branch
-  `federated_module_testing_framework`, installed in the same SCL. It builds
-  the federation images (`federation_network-slips`, `-service`, `-attacker`)
-  and deploys the topologies. Its `main` branch does not build the federation
-  images.
+  [`jsvobo/slips-federation-testing`](https://github.com/stratosphereips/SCL-Network-Topology-Creator/tree/jsvobo/slips-federation-testing),
+  installed in the same SCL. It builds the federation images
+  (`federation_network-slips`, `-service`, `-attacker`) and deploys the
+  topologies. The runner is tested with this branch: install it even when the
+  plugin's `main` has moved on.
 - The federation Slips image built from the Slips branch
   `fl_module_jan_rebased` (see [Slips version](#slips-version)).
 - A topology saved in that plugin with the Slips peers, a pivot node
@@ -35,7 +36,7 @@ names, graceful SIGINT shutdown and a UI served through the dashboard.
 
 ```bash
 cd /path/to/stratocyberlab
-git clone -b federated_module_testing_framework \
+git clone -b jsvobo/slips-federation-testing \
   https://github.com/stratosphereips/SCL-Network-Topology-Creator.git plugins/network-topology
 git clone https://github.com/stratosphereips/SCL-Federation-Experiment-Runner.git plugins/experiment-runner
 cp plugins/experiment-runner/.env.example plugins/experiment-runner/.env
