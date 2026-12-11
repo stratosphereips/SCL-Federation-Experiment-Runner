@@ -1,0 +1,12 @@
+id,level,cell,lineage,predicts_every_flow,reason,tp,fp,tn,fn
+96,weak,large/RLH/average/none/FT off,local,benign,predicts every flow benign,0,0,5396,15253
+99,weak,large/RLH/proximity/none/FT on,merged,benign,predicts every flow benign,0,0,4048,14917
+100,weak,large/RLH/proximity/none/FT off,merged,benign,predicts every flow benign,0,0,3827,14512
+128,weak,large/RLH+LReLU/average/none/FT off,local,benign,predicts every flow benign,0,0,5015,14648
+131,weak,large/RLH+LReLU/proximity/none/FT on,local,benign,predicts every flow benign,0,0,3720,15125
+131,weak,large/RLH+LReLU/proximity/none/FT on,merged,benign,predicts every flow benign,0,0,3720,15125
+132,weak,large/RLH+LReLU/proximity/none/FT off,merged,benign,predicts every flow benign,0,0,4620,14712
+135,weak,large/RLH+LReLU/distance/none/FT on,local,benign,predicts every flow benign,0,0,4022,14503
+135,weak,large/RLH+LReLU/distance/none/FT on,merged,benign,predicts every flow benign,0,0,4022,14503
+136,weak,large/RLH+LReLU/distance/none/FT off,merged,benign,predicts every flow benign,0,0,3098,15174
+139,weak,large/RLH+LReLU/trust/none/FT on,local,benign,predicts every flow benign,0,0,5648,14696

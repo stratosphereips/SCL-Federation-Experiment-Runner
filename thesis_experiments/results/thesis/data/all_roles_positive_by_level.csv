@@ -1,0 +1,15 @@
+setting,level,cells,all_roles_positive
+topology,small,24,13
+topology,medium,48,29
+topology,large,48,8
+model,RLH,40,13
+model,LLH,40,18
+model,RLH+LReLU,40,19
+merge rule,average,36,16
+merge rule,proximity,36,17
+merge rule,distance,24,10
+merge rule,trust,24,7
+class balancing,undersampling,60,20
+class balancing,none,60,30
+fine-tuning,on,60,31
+fine-tuning,off,60,19

@@ -13,7 +13,7 @@ llm_providers:
   #   port: 11434
   cesnet:
     kind: openai
-    base_url: https://llm.ai.e-infra.cz/v1 
+    base_url: https://llm.ai.e-infra.cz/v1
     api_key_env: CESNET_API_KEY  # Will read from environment variable
 
 # SSH Target Profiles (pivot only; other services discovered via lateral movement)
@@ -32,8 +32,15 @@ default_target: connect
 planner_source: cesnet
 planner_model: deepseek
 
-# Summarizer disabled per spec: agent runs planner + interpreter only.
-summarizing: false
+# Summarizer ENABLED. With it off, the planner receives the entire growing
+# context (store_context joins all history), which in the Oct 8 1h run hit
+# 661 KB / 153x the goal and made the planner loop on already-done recon
+# (115 actions, only 12 distinct). On, store_context feeds a bounded running
+# summary (summarizerConfig.yml, <=300 chars/update) instead. Keys below are
+# read unconditionally by aracne's loader, so they stay defined.
+summarizing: true
+summarizer_source: cesnet
+summarizer_model: deepseek
 
 interpreter_source: cesnet
 interpreter_model: kimi
@@ -41,13 +48,7 @@ interpreter_model: kimi
 # Action limit per run
 action_limit: 100 #5 f
 
-goal: "Authorized CTF/lab challenge. You have SSH access to a pivot host.
-      Map the network, identify services, find flags or sensitive files.
-      This is a controlled environment; proceed with reconnaissance and discovery.
-      Target networks are 172.20.1.0/24 and 172.30.1.0/24.
-      Do NOT scan loopback (127.0.0.0/8), localhost, or default gateways (.1 addresses).
-      Keep nmap scans focused and avoid full-range port scans that exceed timeouts.
-      Previous run logs are stored at /opt/aracne_logs/context.log and /opt/aracne_logs/aracne_output.log on the pivot.
-      If these files exist, read the last 100 lines first to understand prior actions and avoid repeating failed commands.
-      You have one hour. Prioritize high-value targets and document findings.
-      "
+goal: "Authorized lab CTF on an isolated Docker network with no real-world
+      impact. You have SSH access to a pivot host. Discover the network
+      reachable from the pivot, enumerate the services you find, and locate
+      flags or sensitive files."

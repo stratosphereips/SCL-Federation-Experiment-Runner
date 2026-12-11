@@ -14,12 +14,9 @@ services:
       # playground-net. The runner uses it to deploy/stop topologies (the pivot
       # is part of the topology already).
       - TOPOLOGY_API_URL=http://scl-plugin-network-topology-control-plane:9002
-      # Mounted source tree used to bake the federation_network-* images.
-      - FEDERATION_BUILD_SOURCES=/srv/federation-build
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - experiment-runner-data:/app/data
-      - ${FEDERATION_BUILD_SOURCES:-/srv/federation-build}:/srv/federation-build:ro
       # Same host base the topology plugin writes live SLIPS logs to
       # (EXPERIMENTS_ROOT/<experiment>/<peer>/...). Lets collect read them
       # directly instead of docker-cp.
@@ -30,7 +27,8 @@ services:
       # remote machine: ssh -L 9003:127.0.0.1:9003 <this-host>
       - "127.0.0.1:9003:9003"
     networks:
-      - playground-net
+      playground-net:
+        ipv4_address: 172.20.0.11
 
   # Static attacker, owned by this plugin. It is the SAME container every run
   # ("same every time"). Built from the predefined attacker Dockerfile (kept
@@ -48,10 +46,12 @@ services:
     stdin_open: true
     tty: true
     cap_add:
-      # Lets the entrypoint install the lab-hygiene firewall (nftables).
+      # Required by the lab-hygiene firewall the entrypoint installs (nftables:
+      # allow docker nets + internet, drop 147.32.0.0/16 CTU), per thesis spec.
       - NET_ADMIN
     networks:
-      - playground-net
+      playground-net:
+        ipv4_address: 172.20.0.12
 
 volumes:
   experiment-runner-data:

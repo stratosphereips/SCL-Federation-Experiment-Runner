@@ -6,9 +6,10 @@ SCL itself. Run these from either plugin repo.
 ## 0. Quick plugin test suites (no Docker, hermetic)
 
 ```bash
-# Runner: in-process HTTP server vs throwaway dir, docker/topology mocked
+# Runner: in-process HTTP server vs throwaway dir, docker/topology mocked,
+# plus the visualizer parser + chart smoke suite
 cd SCL-Federation-Experiment-Runner
-python3 -m pytest tests/ -q            # 23 tests
+python3 -m pytest tests/ -q
 
 # Topology: backend/server/UI unit tests, docker mocked
 cd scl-network-topology-plugin
@@ -27,9 +28,9 @@ Dockerfiles parse and produce a working runtime.
 cd scl-network-topology-plugin
 docker build -f attacker/Dockerfile -t federation_network-attacker:latest attacker/
 
-# Service + SLIPS (from the mounted build source)
-FEDERATION_BUILD_SOURCES=/path/to/thesis_project docker compose -f docker-compose.yml up -d --build
-# or hit the plugin API: curl -X POST http://127.0.0.1:9002/api/images/build
+# Service + SLIPS: the topology plugin builds them from its own federation/
+# sources; SLIPS from the head of its SLIPS_BRANCH (or a given sha)
+./build-images.sh            # or: curl -X POST http://127.0.0.1:9002/api/images/build
 docker images | grep federation_network-   # all three present
 ```
 

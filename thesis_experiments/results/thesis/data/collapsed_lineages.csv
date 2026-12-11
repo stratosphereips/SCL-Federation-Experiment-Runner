@@ -1,0 +1,12 @@
+id,cell,level,lineage,windows_scored,n_windows,windows_predicting_malicious,all_benign_from_window,first_attack_window,dead_units_at_start,dead_units_window_before_start,dead_units_window_before_attack,dead_units_attack_window,others_median_dead_at_start,others_median_dead_attack_window
+96,large/RLH/average/none/FT off,weak,local,3-23,21,0,3,7,not logged,not logged,not logged,not logged,,
+99,large/RLH/proximity/none/FT on,weak,merged,3-23,21,0,3,7,not logged,not logged,not logged,not logged,,
+100,large/RLH/proximity/none/FT off,weak,merged,3-23,21,0,3,7,not logged,not logged,not logged,not logged,,
+128,large/RLH+LReLU/average/none/FT off,weak,local,3-23,21,0,3,7,11/16,not logged,11/16,10/16,11.000000,9.500000
+131,large/RLH+LReLU/proximity/none/FT on,weak,local,3-23,21,0,3,7,11/16,not logged,11/16,10/16,11.000000,9.500000
+131,large/RLH+LReLU/proximity/none/FT on,weak,merged,3-23,21,0,3,7,11/16,not logged,10/16,9/16,11.000000,9.500000
+132,large/RLH+LReLU/proximity/none/FT off,weak,merged,3-23,21,0,3,7,10/16,not logged,10/16,10/16,11.000000,9.500000
+135,large/RLH+LReLU/distance/none/FT on,weak,local,3-23,21,0,3,7,11/16,not logged,11/16,10/16,11.000000,9.500000
+135,large/RLH+LReLU/distance/none/FT on,weak,merged,3-23,21,0,3,7,10/16,not logged,10/16,10/16,11.000000,9.500000
+136,large/RLH+LReLU/distance/none/FT off,weak,merged,3-23,21,0,3,7,9/16,not logged,9/16,9/16,11.000000,9.500000
+139,large/RLH+LReLU/trust/none/FT on,weak,local,3-23,21,0,3,7,11/16,not logged,11/16,10/16,11.000000,9.500000

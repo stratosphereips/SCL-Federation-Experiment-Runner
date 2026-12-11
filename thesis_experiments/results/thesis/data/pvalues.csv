@@ -1,0 +1,157 @@
+table,metric,family,row,cells,test,m,p_raw,p_holm,significant
+res-settings,MCC,single,All cells,120,Wilcoxon,1,1.38616e-08,,yes
+res-settings,MCC,Peer role,strong,120,Wilcoxon,3,0.673289,0.673289,no
+res-settings,MCC,Peer role,middle,96,Wilcoxon,3,0.0375895,0.075179,no
+res-settings,MCC,Peer role,weak,111,Wilcoxon,3,1.06515e-09,3.19546e-09,yes
+res-settings,MCC,single,Peer role: levels differ,87,Friedman,1,5.07255e-07,,yes
+res-settings,MCC,Peer role x topology,"small, strong",24,Wilcoxon,8,0.113746,0.341238,no
+res-settings,MCC,Peer role x topology,"small, weak",24,Wilcoxon,8,0.000429869,0.00300908,yes
+res-settings,MCC,Peer role x topology,"medium, strong",48,Wilcoxon,8,0.0102344,0.0409375,no
+res-settings,MCC,Peer role x topology,"medium, middle",48,Wilcoxon,8,0.00552158,0.0276079,no
+res-settings,MCC,Peer role x topology,"medium, weak",48,Wilcoxon,8,3.05533e-13,2.44427e-12,yes
+res-settings,MCC,Peer role x topology,"large, strong",48,Wilcoxon,8,0.00352199,0.0211319,no
+res-settings,MCC,Peer role x topology,"large, middle",48,Wilcoxon,8,0.6291,1,no
+res-settings,MCC,Peer role x topology,"large, weak",39,Wilcoxon,8,0.873937,1,no
+res-settings,MCC,Topology,small,24,Wilcoxon,3,0.000567555,0.00113511,yes
+res-settings,MCC,Topology,medium,48,Wilcoxon,3,7.07487e-11,2.12246e-10,yes
+res-settings,MCC,Topology,large,48,Wilcoxon,3,0.866842,0.866842,no
+res-settings,MCC,single,Topology: levels differ,24,Friedman,1,0.0106556,,no
+res-settings,MCC,Model,RLH,40,Wilcoxon,3,0.00010101,0.000202019,yes
+res-settings,MCC,Model,LLH,40,Wilcoxon,3,0.0125121,0.0125121,no
+res-settings,MCC,Model,RLH+LReLU,40,Wilcoxon,3,5.44973e-05,0.000163492,yes
+res-settings,MCC,single,Model: levels differ,40,Friedman,1,0.40657,,no
+res-settings,MCC,Merge rule,average,36,Wilcoxon,4,2.54829e-05,0.000101932,yes
+res-settings,MCC,Merge rule,proximity,36,Wilcoxon,4,0.00349201,0.010476,no
+res-settings,MCC,Merge rule,distance,24,Wilcoxon,4,0.00718904,0.0143781,no
+res-settings,MCC,Merge rule,trust,24,Wilcoxon,4,0.0691017,0.0691017,no
+res-settings,MCC,single,Merge rule: levels differ,24,Friedman,1,0.226067,,no
+res-settings,MCC,Class balancing,undersampling,60,Wilcoxon,2,0.0304405,0.0304405,no
+res-settings,MCC,Class balancing,none,60,Wilcoxon,2,8.70425e-08,1.74085e-07,yes
+res-settings,MCC,single,Class balancing: levels differ,60,Wilcoxon,1,5.76725e-06,,yes
+res-settings,MCC,Fine-tuning,on,60,Wilcoxon,2,7.82687e-07,1.56537e-06,yes
+res-settings,MCC,Fine-tuning,off,60,Wilcoxon,2,0.00280065,0.00280065,yes
+res-settings,MCC,single,Fine-tuning: levels differ,60,Wilcoxon,1,0.00997886,,yes
+res-settings-f1,F1,single,All cells,120,Wilcoxon,1,2.51537e-07,,yes
+res-settings-f1,F1,Peer role,strong,120,Wilcoxon,3,0.00178512,0.00357023,yes
+res-settings-f1,F1,Peer role,middle,96,Wilcoxon,3,0.0091734,0.0091734,yes
+res-settings-f1,F1,Peer role,weak,120,Wilcoxon,3,4.5465e-12,1.36395e-11,yes
+res-settings-f1,F1,single,Peer role: levels differ,96,Friedman,1,2.38835e-12,,yes
+res-settings-f1,F1,Peer role x topology,"small, strong",24,Wilcoxon,8,0.315526,0.753173,no
+res-settings-f1,F1,Peer role x topology,"small, weak",24,Wilcoxon,8,0.000742316,0.00371158,yes
+res-settings-f1,F1,Peer role x topology,"medium, strong",48,Wilcoxon,8,0.251058,0.753173,no
+res-settings-f1,F1,Peer role x topology,"medium, middle",48,Wilcoxon,8,9.89114e-06,5.93468e-05,yes
+res-settings-f1,F1,Peer role x topology,"medium, weak",48,Wilcoxon,8,7.10543e-15,5.68434e-14,yes
+res-settings-f1,F1,Peer role x topology,"large, strong",48,Wilcoxon,8,3.11069e-06,2.17748e-05,yes
+res-settings-f1,F1,Peer role x topology,"large, middle",48,Wilcoxon,8,0.779866,0.779866,no
+res-settings-f1,F1,Peer role x topology,"large, weak",48,Wilcoxon,8,0.0565883,0.226353,no
+res-settings-f1,F1,Topology,small,24,Wilcoxon,3,0.00123799,0.00247598,yes
+res-settings-f1,F1,Topology,medium,48,Wilcoxon,3,3.90799e-13,1.1724e-12,yes
+res-settings-f1,F1,Topology,large,48,Wilcoxon,3,0.505119,0.505119,no
+res-settings-f1,F1,single,Topology: levels differ,24,Friedman,1,0.0694835,,no
+res-settings-f1,F1,Model,RLH,40,Wilcoxon,3,0.00015974,0.000479221,yes
+res-settings-f1,F1,Model,LLH,40,Wilcoxon,3,0.0120159,0.0120159,no
+res-settings-f1,F1,Model,RLH+LReLU,40,Wilcoxon,3,0.000538157,0.00107631,yes
+res-settings-f1,F1,single,Model: levels differ,40,Friedman,1,0.102797,,no
+res-settings-f1,F1,Merge rule,average,36,Wilcoxon,4,0.000126321,0.000505286,yes
+res-settings-f1,F1,Merge rule,proximity,36,Wilcoxon,4,0.00700938,0.0210281,no
+res-settings-f1,F1,Merge rule,distance,24,Wilcoxon,4,0.0526408,0.105282,no
+res-settings-f1,F1,Merge rule,trust,24,Wilcoxon,4,0.0646493,0.105282,no
+res-settings-f1,F1,single,Merge rule: levels differ,24,Friedman,1,0.15438,,no
+res-settings-f1,F1,Class balancing,undersampling,60,Wilcoxon,2,0.13507,0.13507,no
+res-settings-f1,F1,Class balancing,none,60,Wilcoxon,2,4.51216e-06,9.02433e-06,yes
+res-settings-f1,F1,single,Class balancing: levels differ,60,Wilcoxon,1,4.39461e-05,,yes
+res-settings-f1,F1,Fine-tuning,on,60,Wilcoxon,2,2.71534e-05,5.43068e-05,yes
+res-settings-f1,F1,Fine-tuning,off,60,Wilcoxon,2,0.00180042,0.00180042,yes
+res-settings-f1,F1,single,Fine-tuning: levels differ,60,Wilcoxon,1,0.331184,,no
+res-settings-recall,recall,single,All cells,120,Wilcoxon,1,3.01498e-07,,yes
+res-settings-recall,recall,Peer role,strong,120,Wilcoxon,3,3.29739e-10,6.59477e-10,yes
+res-settings-recall,recall,Peer role,middle,96,Wilcoxon,3,0.00518118,0.00518118,yes
+res-settings-recall,recall,Peer role,weak,120,Wilcoxon,3,1.48833e-12,4.46499e-12,yes
+res-settings-recall,recall,single,Peer role: levels differ,96,Friedman,1,2.7118e-16,,yes
+res-settings-recall,recall,Peer role x topology,"small, strong",24,Wilcoxon,8,4.00996e-05,0.000200498,yes
+res-settings-recall,recall,Peer role x topology,"small, weak",24,Wilcoxon,8,0.00156069,0.00624277,yes
+res-settings-recall,recall,Peer role x topology,"medium, strong",48,Wilcoxon,8,0.0255598,0.0766794,no
+res-settings-recall,recall,Peer role x topology,"medium, middle",48,Wilcoxon,8,9.32816e-06,5.59689e-05,yes
+res-settings-recall,recall,Peer role x topology,"medium, weak",48,Wilcoxon,8,1.42109e-14,1.13687e-13,yes
+res-settings-recall,recall,Peer role x topology,"large, strong",48,Wilcoxon,8,4.196e-08,2.9372e-07,yes
+res-settings-recall,recall,Peer role x topology,"large, middle",48,Wilcoxon,8,0.64363,0.64363,no
+res-settings-recall,recall,Peer role x topology,"large, weak",48,Wilcoxon,8,0.0624938,0.124988,no
+res-settings-recall,recall,Topology,small,24,Wilcoxon,3,0.00139976,0.00279951,yes
+res-settings-recall,recall,Topology,medium,48,Wilcoxon,3,9.9476e-14,2.98428e-13,yes
+res-settings-recall,recall,Topology,large,48,Wilcoxon,3,0.356534,0.356534,no
+res-settings-recall,recall,single,Topology: levels differ,24,Friedman,1,0.0477552,,no
+res-settings-recall,recall,Model,RLH,40,Wilcoxon,3,0.000316785,0.000950356,yes
+res-settings-recall,recall,Model,LLH,40,Wilcoxon,3,0.00405211,0.00405211,yes
+res-settings-recall,recall,Model,RLH+LReLU,40,Wilcoxon,3,0.00195951,0.00391902,yes
+res-settings-recall,recall,single,Model: levels differ,40,Friedman,1,0.0977834,,no
+res-settings-recall,recall,Merge rule,average,36,Wilcoxon,4,0.000107851,0.000431406,yes
+res-settings-recall,recall,Merge rule,proximity,36,Wilcoxon,4,0.0073774,0.0221322,no
+res-settings-recall,recall,Merge rule,distance,24,Wilcoxon,4,0.0691017,0.138203,no
+res-settings-recall,recall,Merge rule,trust,24,Wilcoxon,4,0.0893732,0.138203,no
+res-settings-recall,recall,single,Merge rule: levels differ,24,Friedman,1,0.124427,,no
+res-settings-recall,recall,Class balancing,undersampling,60,Wilcoxon,2,0.260028,0.260028,no
+res-settings-recall,recall,Class balancing,none,60,Wilcoxon,2,4.7701e-07,9.5402e-07,yes
+res-settings-recall,recall,single,Class balancing: levels differ,60,Wilcoxon,1,5.97178e-06,,yes
+res-settings-recall,recall,Fine-tuning,on,60,Wilcoxon,2,6.01877e-05,0.000120375,yes
+res-settings-recall,recall,Fine-tuning,off,60,Wilcoxon,2,0.00108099,0.00108099,yes
+res-settings-recall,recall,single,Fine-tuning: levels differ,60,Wilcoxon,1,0.570821,,no
+res-settings-fpr,FPR,single,All cells,120,Wilcoxon,1,0.298483,,no
+res-settings-fpr,FPR,Peer role,strong,120,Wilcoxon,3,2.60712e-15,7.82135e-15,yes
+res-settings-fpr,FPR,Peer role,middle,96,Wilcoxon,3,0.12483,0.12483,no
+res-settings-fpr,FPR,Peer role,weak,120,Wilcoxon,3,7.08115e-11,1.41623e-10,yes
+res-settings-fpr,FPR,single,Peer role: levels differ,96,Friedman,1,2.98581e-21,,yes
+res-settings-fpr,FPR,Peer role x topology,"small, strong",24,Wilcoxon,8,0.000293053,0.00146526,yes
+res-settings-fpr,FPR,Peer role x topology,"small, weak",24,Wilcoxon,8,0.0366492,0.109948,no
+res-settings-fpr,FPR,Peer role x topology,"medium, strong",48,Wilcoxon,8,3.75762e-06,2.25457e-05,yes
+res-settings-fpr,FPR,Peer role x topology,"medium, middle",48,Wilcoxon,8,0.0593813,0.118763,no
+res-settings-fpr,FPR,Peer role x topology,"medium, weak",48,Wilcoxon,8,2.24389e-10,1.57073e-09,yes
+res-settings-fpr,FPR,Peer role x topology,"large, strong",48,Wilcoxon,8,1.05373e-11,8.42988e-11,yes
+res-settings-fpr,FPR,Peer role x topology,"large, middle",48,Wilcoxon,8,0.710613,0.710613,no
+res-settings-fpr,FPR,Peer role x topology,"large, weak",48,Wilcoxon,8,0.00359569,0.0143828,no
+res-settings-fpr,FPR,Topology,small,24,Wilcoxon,3,0.623094,0.623094,no
+res-settings-fpr,FPR,Topology,medium,48,Wilcoxon,3,0.00064264,0.00192792,yes
+res-settings-fpr,FPR,Topology,large,48,Wilcoxon,3,0.0156634,0.0313269,no
+res-settings-fpr,FPR,single,Topology: levels differ,24,Friedman,1,0.0342181,,no
+res-settings-fpr,FPR,Model,RLH,40,Wilcoxon,3,0.627285,0.627285,no
+res-settings-fpr,FPR,Model,LLH,40,Wilcoxon,3,0.024076,0.0722279,no
+res-settings-fpr,FPR,Model,RLH+LReLU,40,Wilcoxon,3,0.146089,0.292178,no
+res-settings-fpr,FPR,single,Model: levels differ,40,Friedman,1,0.00108628,,yes
+res-settings-fpr,FPR,Merge rule,average,36,Wilcoxon,4,0.245081,0.980326,no
+res-settings-fpr,FPR,Merge rule,proximity,36,Wilcoxon,4,0.669376,1,no
+res-settings-fpr,FPR,Merge rule,distance,24,Wilcoxon,4,0.811536,1,no
+res-settings-fpr,FPR,Merge rule,trust,24,Wilcoxon,4,0.623094,1,no
+res-settings-fpr,FPR,single,Merge rule: levels differ,24,Friedman,1,0.593419,,no
+res-settings-fpr,FPR,Class balancing,undersampling,60,Wilcoxon,2,0.0192327,0.0192327,no
+res-settings-fpr,FPR,Class balancing,none,60,Wilcoxon,2,0.00230597,0.00461194,yes
+res-settings-fpr,FPR,single,Class balancing: levels differ,60,Wilcoxon,1,0.000284224,,yes
+res-settings-fpr,FPR,Fine-tuning,on,60,Wilcoxon,2,0.272694,0.272694,no
+res-settings-fpr,FPR,Fine-tuning,off,60,Wilcoxon,2,0.012575,0.02515,no
+res-settings-fpr,FPR,single,Fine-tuning: levels differ,60,Wilcoxon,1,0.000484106,,yes
+res-weak,MCC,Peer role,weak,111,Wilcoxon,3,1.06515e-09,3.19546e-09,yes
+res-weak,F1,Peer role,weak,120,Wilcoxon,3,4.5465e-12,1.36395e-11,yes
+res-weak,precision,Peer role,weak,111,Wilcoxon,3,0.0154571,0.0309141,no
+res-weak,recall,Peer role,weak,120,Wilcoxon,3,1.48833e-12,4.46499e-12,yes
+res-weak,FPR,Peer role,weak,120,Wilcoxon,3,7.08115e-11,1.41623e-10,yes
+res-weak,FNR,Peer role,weak (recall's test),120,Wilcoxon,3,1.48833e-12,4.46499e-12,yes
+res-strong,MCC,Peer role,strong,120,Wilcoxon,3,0.673289,0.673289,no
+res-strong,F1,Peer role,strong,120,Wilcoxon,3,0.00178512,0.00357023,yes
+res-strong,precision,Peer role,strong,120,Wilcoxon,3,4.99786e-09,1.49936e-08,yes
+res-strong,recall,Peer role,strong,120,Wilcoxon,3,3.29739e-10,6.59477e-10,yes
+res-strong,FPR,Peer role,strong,120,Wilcoxon,3,2.60712e-15,7.82135e-15,yes
+res-strong,FNR,Peer role,strong (recall's test),120,Wilcoxon,3,3.29739e-10,6.59477e-10,yes
+res-middle,MCC,Peer role,middle,96,Wilcoxon,3,0.0375895,0.075179,no
+res-middle,F1,Peer role,middle,96,Wilcoxon,3,0.0091734,0.0091734,yes
+res-middle,precision,Peer role,middle,96,Wilcoxon,3,0.767231,0.767231,no
+res-middle,recall,Peer role,middle,96,Wilcoxon,3,0.00518118,0.00518118,yes
+res-middle,FPR,Peer role,middle,96,Wilcoxon,3,0.12483,0.12483,no
+res-middle,FNR,Peer role,middle (recall's test),96,Wilcoxon,3,0.00518118,0.00518118,yes
+res-network,MCC,single,all peers,120,Wilcoxon,1,1.38616e-08,,yes
+res-network,F1,single,all peers,120,Wilcoxon,1,2.51537e-07,,yes
+res-network,precision,single,all peers,120,Wilcoxon,1,9.63931e-05,,yes
+res-network,recall,single,all peers,120,Wilcoxon,1,3.01498e-07,,yes
+res-network,FPR,single,all peers,120,Wilcoxon,1,0.298483,,no
+res-network,FNR,single,all peers,120,Wilcoxon,1,3.01498e-07,,yes
+res-blocking,time to block,Model,RLH,63,Wilcoxon,3,0.0228251,0.0684753,no
+res-blocking,time to block,Model,LLH,63,Wilcoxon,3,0.173073,0.346147,no
+res-blocking,time to block,Model,RLH+LReLU,63,Wilcoxon,3,0.343029,0.346147,no
+res-blocking,time to block,single,All models,189,Wilcoxon,1,0.944947,,no

@@ -18,7 +18,26 @@ fi
 cd /opt/aracne
 
 # ── Aracne cron watchdog: restart if dead ──
-echo '*/5 * * * * root pgrep -f "python -m aracne" > /dev/null || (cd /opt/aracne && . venv/bin/activate && python -m aracne -c /opt/aracne/config.yaml >> /var/log/aracne_watchdog.log 2>&1 &)' > /etc/cron.d/aracne-watchdog
+# Watchdog restarts aracne if it dies - but ONLY while /tmp/aracne_active
+# exists (the runner creates it at attack start and removes it on finish),
+# so aracne is never resurrected after the experiment ends.
+# The check lives in a script: pgrep -f scans full command lines, and a cron
+# line that itself contains "python -m aracne" always matched itself (so the
+# watchdog never restarted anything). "[a]racne" keeps the pattern from
+# matching its own text. A clean exit (action_limit reached) records rc 0 and
+# drops the run flag, so a finished attack is not restarted.
+cat > /usr/local/bin/aracne-watchdog <<'WATCHDOG'
+#!/bin/sh
+[ -f /tmp/aracne_active ] || exit 0
+pgrep -f "python -m [a]racne" > /dev/null && exit 0
+cd /opt/aracne && . venv/bin/activate
+python -m aracne -c /opt/aracne/config_run.yaml
+rc=$?
+echo $rc > /tmp/aracne_exit
+[ "$rc" = 0 ] && rm -f /tmp/aracne_active
+WATCHDOG
+chmod 0755 /usr/local/bin/aracne-watchdog
+echo '*/5 * * * * root /usr/local/bin/aracne-watchdog >> /var/log/aracne_watchdog.log 2>&1 &' > /etc/cron.d/aracne-watchdog
 chmod 0644 /etc/cron.d/aracne-watchdog
 service cron start
 

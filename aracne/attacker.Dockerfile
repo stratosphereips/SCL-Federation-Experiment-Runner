@@ -3,6 +3,8 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 # Force Python stdout/stderr to be unbuffered so logs flush immediately.
 ENV PYTHONUNBUFFERED=1
+# Reproducible LLM decoding (temperature=0 in source; seed best-effort).
+ENV ARACNE_LLM_SEED=1337
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -20,13 +22,18 @@ RUN apt-get update \
 
 WORKDIR /opt
 
-RUN git clone --branch improve_shell_interaction https://github.com/stratosphereips/aracne.git \
+# Aracne from the thesis branch, pinned to a reviewed commit (reproducible).
+# The branch now carries the connectivity-check + deterministic-decoding
+# changes that used to be sed'd in here. The one remaining sed patches an
+# INSTALLED DEPENDENCY (paramiko), not aracne source, so it stays post-install.
+ARG ARACNE_REF=989ecde06949b10dabc317ccdeaafb17579c415f
+RUN git clone https://github.com/stratosphereips/aracne.git \
     && cd aracne \
+    && git checkout "$ARACNE_REF" \
     && python3 -m venv venv \
     && . venv/bin/activate \
     && pip install --upgrade pip \
     && pip install -r requirements.txt \
-    && sed -i 's/client\.models\.retrieve(model=model)/client.chat.completions.create(model=model, messages=[{"role":"user","content":"ping"}], max_tokens=1)/' agent/lib/utils.py \
     && sed -i '/        chan.get_pty(term, width, height, width_pixels, height_pixels)/d' venv/lib/python3.*/site-packages/paramiko/client.py
 
 COPY aracne/aracne-config.yaml /opt/aracne/config.yaml

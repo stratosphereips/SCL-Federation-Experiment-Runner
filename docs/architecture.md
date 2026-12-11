@@ -15,7 +15,7 @@ Environment:
 | `TOPOLOGY_API_URL` | hostname of the topology plugin control plane | `http://scl-plugin-network-topology-control-plane:9002` |
 | `DATA_DIR` | persistent storage (envs, results) | `/app/data` |
 | `EXPERIMENTS_ROOT` | host base for live SLIPS logs (must equal topology plugin's) | `/var/lib/scl-experiments` |
-| `FEDERATION_BUILD_SOURCES` | mounted build-source tree (read-only) | `/srv/federation-build` |
+| `ARCHIVE_EXPORT_TIMEOUT_S` | per-container `docker export` abort limit during the finish archive | `1200` (20 min) |
 
 Per-experiment (`experiment_def`, normalized by `normalize_experiment_def`):
 
@@ -72,14 +72,27 @@ files and renders fresh.
 **Server side (stateless render):**
 - `make_visualizer(env)` builds a `Visualizer` rooted at
   `<EXPERIMENTS_ROOT>/<experiment>/<peer>/slips_output/output`.
-- `Visualizer.chart(name, peer)` reads `federated_network_module/*.log` **tail-
-  bounded** (last ~4 MB), parses with the federated parser, renders a
-  matplotlib figure, and returns PNG **bytes** — it keeps no state between
-  requests, so it naturally reflects the live, growing logs on every call.
-- Supported charts:
-  `timeline` (overlays lifecycle events), `local_training`, `merged_training`,
-  `combined_training`, `testing_evolution`, `cumulative_labels`,
-  `cumulative_accuracy`, `merging_distances`.
+- `Visualizer.chart(name, peer)` reads `federated_network_module/*` (logs
+  **tail-bounded**, last ~4 MB; plus `weights/merge_XXXX.npz` when the
+  patched FL module writes them), parses with the federated parser, renders a
+  matplotlib figure, and returns PNG **bytes** from a small signature-validated
+  process cache — so repeated polls are cheap but always reflect the live logs.
+- Chart registry (canonical list in README → *Live visuals*): joint charts
+  rendered once (`timeline`, `joint_metrics`, `fleet_local_vs_merged`,
+  `local_training`, `merged_training`, `cumulative_labels`,
+  `cumulative_accuracy`, `merging_distances`, `finetune_undo`,
+  `weights_magnitude`,
+  `weights_correlation`, `weights_pca`); peer charts repeated per peer via
+  `?peer=<name>` (`peer_timeline`, `peer_metrics`, `local_vs_merged`,
+  `local_vs_merged_windows`, `sofar_local_vs_merged`, `label_quality`,
+  `batch_summary`). The `/visuals` JSON summary advertises both lists
+  (`joint_charts`, `peer_charts`) so the pages build the `<img>` grid
+  dynamically for however many peers exist.
+- `sofar_test.jsonl` (read in full by `parse_sofar`, part of the render-cache
+  signature): per training close, model and scope, the confusion of the model
+  on all traffic so far — training flows included, so optimistic; it feeds
+  `sofar_local_vs_merged` and `overall_score()["sofar"]`, next to (not instead
+  of) the honest `*_test*.log` streams.
 
 ## 4. Status on devices
 

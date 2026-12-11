@@ -1,0 +1,39 @@
+id,model,arm,repeat,peer,peer_role,blocked_ip,target_host,target_type,t_rel_attack_s,phase,evidence,alert_module_evidence,alert_other_evidence,alert_to_block_s
+B1,rlh,emitting,1,middle,middle,10.77.1.254,router-router1,router,4859.000000,during,module and other Slips evidence,148,P2P_REPORT:7,7.700000
+B1,rlh,emitting,1,middle-2,middle,10.77.1.254,router-router1,router,4876.800000,during,module and other Slips evidence,148,P2P_REPORT:7,5.500000
+B1,rlh,emitting,1,middle-3,middle,10.77.1.254,router-router1,router,4781.400000,during,module and other Slips evidence,147,P2P_REPORT:7,2.100000
+B1,rlh,emitting,1,weak,weak,10.77.1.254,router-router1,router,5047.200000,during,module and other Slips evidence,148,P2P_REPORT:10,3.900000
+B4,rlh,emitting,2,middle,middle,10.77.1.254,router-router1,router,4759.000000,during,module and other Slips evidence,146,P2P_REPORT:15,1.700000
+B4,rlh,emitting,2,middle-2,middle,10.77.1.254,router-router1,router,4809.000000,during,module and other Slips evidence,149,P2P_REPORT:14,8.800000
+B4,rlh,emitting,2,middle-3,middle,10.77.1.254,router-router1,router,4891.900000,during,module and other Slips evidence,148,P2P_REPORT:11,8.100000
+B4,rlh,emitting,2,weak,weak,10.77.1.254,router-router1,router,4732.900000,during,module and other Slips evidence,147,P2P_REPORT:13,2.900000
+B5,rlh,emitting,3,middle,middle,10.77.1.254,router-router1,router,4781.400000,during,module and other Slips evidence,146,P2P_REPORT:11,2.000000
+B5,rlh,emitting,3,middle-2,middle,10.77.1.254,router-router1,router,4828.600000,during,module and other Slips evidence,153,P2P_REPORT:11,8.200000
+B5,rlh,emitting,3,middle-3,middle,10.77.1.254,router-router1,router,4482.700000,during,module and other Slips evidence,147,P2P_REPORT:8,1.500000
+B5,rlh,emitting,3,weak,weak,10.77.1.254,router-router1,router,4755.900000,during,module and other Slips evidence,146,P2P_REPORT:9,4.000000
+B7,llh,emitting,1,middle,middle,10.77.1.254,router-router1,router,4830.700000,during,module and other Slips evidence,149,P2P_REPORT:8,4.200000
+B7,llh,emitting,1,middle-2,middle,10.77.1.254,router-router1,router,4830.100000,during,module and other Slips evidence,146,P2P_REPORT:9,7.600000
+B7,llh,emitting,1,middle-3,middle,10.77.1.254,router-router1,router,4822.000000,during,module and other Slips evidence,150,P2P_REPORT:9,12.600000
+B7,llh,emitting,1,weak,weak,10.77.1.254,router-router1,router,5356.600000,during,module and other Slips evidence,147,P2P_REPORT:17,3.600000
+B10,llh,emitting,2,middle,middle,10.77.1.254,router-router1,router,5191.900000,during,module and other Slips evidence,147,P2P_REPORT:10,7.000000
+B10,llh,emitting,2,middle-2,middle,10.77.1.254,router-router1,router,4791.800000,during,module and other Slips evidence,146,P2P_REPORT:9,2.800000
+B10,llh,emitting,2,middle-3,middle,10.77.1.254,router-router1,router,5244.500000,during,module and other Slips evidence,147,P2P_REPORT:11,5.100000
+B10,llh,emitting,2,weak,weak,10.77.1.254,router-router1,router,5095.700000,during,module and other Slips evidence,146,P2P_REPORT:11,2.300000
+B11,llh,emitting,3,middle,middle,10.77.1.254,router-router1,router,4795.900000,during,module and other Slips evidence,146,P2P_REPORT:12,2.000000
+B11,llh,emitting,3,middle-2,middle,10.77.1.254,router-router1,router,4820.400000,during,module and other Slips evidence,147,P2P_REPORT:10,11.500000
+B11,llh,emitting,3,weak,weak,10.77.1.254,router-router1,router,5058.000000,during,module and other Slips evidence,147,P2P_REPORT:13,3.000000
+B13,rlhr,emitting,1,middle,middle,10.77.1.254,router-router1,router,4783.800000,during,module and other Slips evidence,146,P2P_REPORT:11,2.500000
+B13,rlhr,emitting,1,middle,middle,10.77.1.19,web-1,service host,4787.400000,during,module and other Slips evidence,146,P2P_REPORT:29,2.400000
+B13,rlhr,emitting,1,middle,middle,10.77.1.18,ftp-1,service host,5108.600000,during,module and other Slips evidence,150,P2P_REPORT:30,9.600000
+B13,rlhr,emitting,1,middle-2,middle,10.77.1.254,router-router1,router,4779.600000,during,module and other Slips evidence,146,P2P_REPORT:11,2.000000
+B13,rlhr,emitting,1,middle-2,middle,10.77.1.19,web-1,service host,5373.400000,during,module and other Slips evidence,148,P2P_REPORT:34,0.800000
+B13,rlhr,emitting,1,middle-3,middle,10.77.1.254,router-router1,router,5206.300000,during,module and other Slips evidence,149,P2P_REPORT:11,7.500000
+B13,rlhr,emitting,1,weak,weak,10.77.1.254,router-router1,router,4726.900000,during,module and other Slips evidence,146,P2P_REPORT:11,2.300000
+B16,rlhr,emitting,2,middle,middle,10.77.1.254,router-router1,router,4861.200000,during,module and other Slips evidence,146,P2P_REPORT:5,9.900000
+B16,rlhr,emitting,2,middle-2,middle,10.77.1.254,router-router1,router,5283.500000,during,module and other Slips evidence,148,P2P_REPORT:10,0.300000
+B16,rlhr,emitting,2,middle-3,middle,10.77.1.254,router-router1,router,4789.700000,during,module and other Slips evidence,146,P2P_REPORT:8,2.100000
+B16,rlhr,emitting,2,weak,weak,10.77.1.254,router-router1,router,4758.900000,during,module and other Slips evidence,146,P2P_REPORT:14,1.900000
+B17,rlhr,emitting,3,middle,middle,10.77.1.254,router-router1,router,4750.700000,during,module and other Slips evidence,146,P2P_REPORT:9,3.900000
+B17,rlhr,emitting,3,middle-2,middle,10.77.1.254,router-router1,router,4749.200000,during,module and other Slips evidence,146,P2P_REPORT:9,3.400000
+B17,rlhr,emitting,3,middle-3,middle,10.77.1.254,router-router1,router,4776.500000,during,module and other Slips evidence,148,P2P_REPORT:10,2.300000
+B17,rlhr,emitting,3,weak,weak,10.77.1.254,router-router1,router,4761.700000,during,module and other Slips evidence,146,P2P_REPORT:13,2.900000

@@ -1,0 +1,31 @@
+role,source_group,record,truth,evidence
+strong,router,ARP,benign,5266
+strong,peer,ARP,benign,15159
+strong,peer,ARP,malicious,2464
+strong,peer,connection,benign,462
+strong,service host,ARP,benign,11184
+strong,service host,ARP,malicious,87
+strong,other,connection,benign,23
+strong,attacker,ARP,malicious,630215
+strong,attacker,connection,malicious,123170
+middle,router,ARP,benign,5767
+middle,peer,ARP,benign,16507
+middle,peer,ARP,malicious,2445
+middle,peer,connection,benign,381
+middle,service host,ARP,benign,12058
+middle,service host,ARP,malicious,85
+middle,other,connection,benign,22
+middle,attacker,ARP,malicious,624153
+middle,attacker,connection,malicious,126684
+weak,router,ARP,benign,1852
+weak,peer,ARP,benign,5643
+weak,peer,ARP,malicious,785
+weak,peer,connection,benign,38
+weak,service host,ARP,benign,4536
+weak,service host,ARP,malicious,26
+weak,other,connection,benign,7
+weak,attacker,ARP,malicious,201042
+weak,attacker,connection,malicious,42539
+middle,peer,dns,benign,286
+strong,peer,dns,benign,466
+weak,peer,dns,benign,7
