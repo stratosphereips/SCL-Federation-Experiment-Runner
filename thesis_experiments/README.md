@@ -128,6 +128,9 @@ Things to know when repeating them:
   `fl_module_jan_rebased`, which was `9a478c17e` on the day it ran. To repeat
   its runs, build `9a478c17e` explicitly (`slips_ref` in the topology plugin's
   build API) and skip its rebuild step.
+- `blocking.sh` checks for `bcb63ba43`, the branch head when it ran. The
+  head now has a docs-only commit on top (`6a6802fd4`, same code), so build
+  `bcb63ba43` explicitly as well.
 - The small and medium RLH+LReLU runs ran in parallel, on two runner
   containers (`RUNNER_API` pointed the small lane at the second one).
   `experiments/grid/hackerlab_watch.py` ran alongside: the topology plugin

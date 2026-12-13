@@ -96,7 +96,11 @@ in `thesis_experiments/` refuse to start on any other:
 |---|---|
 | `9a478c17e` | grid runs with the RLH and LLH models |
 | `59bcdd470` | grid runs with the RLH+LReLU model |
-| `bcb63ba43` | blocking runs; the head of the branch since 2026-11-20 |
+| `bcb63ba43` | blocking runs |
+
+The head of the branch, `6a6802fd4`, adds only a docs commit to `bcb63ba43`:
+it runs the same code. Because the launchers check the exact commit, build a
+thesis commit with `slips_ref` to repeat its runs.
 
 ## Running an experiment
 
