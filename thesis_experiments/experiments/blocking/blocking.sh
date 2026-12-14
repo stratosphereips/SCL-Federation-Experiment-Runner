@@ -16,7 +16,6 @@
 #   REPS  (env): default "1 2 3"
 cd "$(dirname "$0")/../.." || exit 1          # thesis_experiments/
 L=experiments/blocking/blocking.log
-WANT=bcb63ba430fdc6704c41c8c5545b10dae8e2a357
 IMG=federation_network-slips:latest
 SCOPE=${SCOPE:-all}
 REPS=${REPS:-"1 2 3"}
@@ -28,12 +27,7 @@ COMMON=(SWEEP_PREFIX=blocking ATTACK_MIN=90 SWEEP_MERGE_HEAD=1
         SWEEP_FINETUNE=on SWEEP_BLOCKING=1 SWEEP_PEER_WHITELIST=self
         SWEEP_EMIT_SCOPE=$SCOPE)
 
-guard() {   # image = the pushed SLIPS commit + the plugin's blocking switch
-    local label
-    label=$(docker image inspect $IMG --format '{{index .Config.Labels "org.stratosphere.slips.commit"}}')
-    if [ "$label" != "$WANT" ]; then
-        echo "=== $(date '+%F %T') STOP: image $label, want $WANT; $1 not started" >> "$L"; exit 1
-    fi
+guard() {   # the image has the plugin's blocking switch
     if ! docker run --rm --network none --entrypoint sh $IMG < /dev/null -c '
         grep -q "SLIPS_BLOCKING:-0" /usr/local/bin/slips-entrypoint.sh && grep -q "\. /opt/network-setup/run.conf" /usr/local/bin/slips-entrypoint.sh &&
         for v in strong middle weak; do
@@ -44,7 +38,7 @@ guard() {   # image = the pushed SLIPS commit + the plugin's blocking switch
     fi
 }
 
-echo "=== $(date '+%F %T') blocking runs on image ${WANT:0:9}, scope $SCOPE, reps $REPS, cells: $(echo "$CELLS" | tr '\n' ';')" >> "$L"
+echo "=== $(date '+%F %T') blocking runs, scope $SCOPE, reps $REPS, cells: $(echo "$CELLS" | tr '\n' ';')" >> "$L"
 for r in $REPS; do
     if [ $((r % 2)) -eq 1 ]; then EMIT=on,off; else EMIT=off,on; fi
     while read -r model merge bal lr gt; do
@@ -54,7 +48,7 @@ for r in $REPS; do
         echo "=== $(date '+%F %T') $tag (emit $EMIT)" >> "$L"
         env "${COMMON[@]}" SWEEP_MODELS="$model" SWEEP_MERGES="$merge" SWEEP_BALANCING="$bal" \
             SWEEP_LRS="$lr" SWEEP_GT_BASELINE="$gt" SWEEP_REPEATS="$r" SWEEP_EMIT="$EMIT" \
-            SWEEP_NOTE="blocking (2026-11-22): -p, own-IP-only peer whitelist, module evidence on/off ($SCOPE); grid cell settings; SLIPS ${WANT:0:9}" \
+            SWEEP_NOTE="blocking (2026-11-22): -p, own-IP-only peer whitelist, module evidence on/off ($SCOPE); grid cell settings" \
             python3 -u sweep_core.py >> "$L" 2>&1 < /dev/null
         rc=$?
         if [ $rc -ne 0 ]; then

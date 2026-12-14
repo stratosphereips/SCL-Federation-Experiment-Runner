@@ -10,7 +10,6 @@
 # for it, checks that B's last run finished, then runs C.
 cd "$(dirname "$0")/../.." || exit 1          # thesis_experiments/
 L=experiments/grid/sweep.log
-WANT=9a478c17e9fcb4cda5a9753ea5b5d1def4c948ad
 BPID=$1
 BLAST=grid-small-rlh-avg-us-lr0p05-hd-gd-fc-ac-r5
 COMMON=(SWEEP_PREFIX=grid ATTACK_MIN=90 SWEEP_MERGE_HEAD=1
@@ -18,19 +17,8 @@ COMMON=(SWEEP_PREFIX=grid ATTACK_MIN=90 SWEEP_MERGE_HEAD=1
         SWEEP_MERGES=avg,prox,trust,dist SWEEP_BALANCING=us,nb SWEEP_FINETUNE=on,off
         SWEEP_REPEATS=1 "SWEEP_SKIP=*-small-*-trust-*,*-small-*-dist-*")
 
-guard() {
-    local label
-    label=$(docker image inspect federation_network-slips:latest \
-            --format '{{index .Config.Labels "org.stratosphere.slips.commit"}}')
-    if [ "$label" != "$WANT" ]; then
-        echo "=== $(date '+%F %T') STOP: image $label, want $WANT (the overnight image); block $1 not started" >> "$L"
-        exit 1
-    fi
-}
-
 block() {   # block NAME NOTE ENV...
     local name=$1 note=$2; shift 2
-    guard "$name"
     echo "=== $(date '+%F %T') block $name" >> "$L"
     env "${COMMON[@]}" SWEEP_NOTE="$note" "$@" python3 -u sweep_core.py >> "$L" 2>&1
     local rc=$?

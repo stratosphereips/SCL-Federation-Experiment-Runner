@@ -75,7 +75,7 @@ that branch unless it is given a commit:
 ```bash
 # head of fl_module_jan_rebased (the default, SLIPS_BRANCH of the topology plugin)
 curl -s -X POST http://127.0.0.1:9002/api/images/build
-# or one exact commit
+# or one exact commit, such as a commit from the table below
 curl -s -X POST http://127.0.0.1:9002/api/images/build \
   -H 'Content-Type: application/json' \
   -d '{"slips_ref": "bcb63ba430fdc6704c41c8c5545b10dae8e2a357"}'
@@ -89,8 +89,7 @@ which Slips it ran. Peers on different commits are recorded as an `error`
 event. Running containers keep their image: after a change to the Slips
 branch, rebuild the image before the next run.
 
-The thesis runs used these commits of `fl_module_jan_rebased`; the launchers
-in `thesis_experiments/` refuse to start on any other:
+The thesis runs used these commits of `fl_module_jan_rebased`:
 
 | Commit | Used for |
 |---|---|
@@ -98,9 +97,10 @@ in `thesis_experiments/` refuse to start on any other:
 | `59bcdd470` | grid runs with the RLH+LReLU model |
 | `bcb63ba43` | blocking runs |
 
-The head of the branch, `6a6802fd4`, adds only a docs commit to `bcb63ba43`:
-it runs the same code. Because the launchers check the exact commit, build a
-thesis commit with `slips_ref` to repeat its runs.
+The head of the branch adds only docs to `bcb63ba43`, so it runs the same
+code. The launchers in `thesis_experiments/` run on whatever image is built,
+like the rest of the runner. To run on the code of an earlier block, build
+its commit with `slips_ref`.
 
 ## Running an experiment
 

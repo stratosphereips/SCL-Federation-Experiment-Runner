@@ -12,24 +12,12 @@
 # results.jsonl.bak-2026-11-16).
 cd "$(dirname "$0")/../.." || exit 1          # thesis_experiments/
 L=experiments/grid/sweep.log
-WANT=9a478c17e9fcb4cda5a9753ea5b5d1def4c948ad
 COMMON=(SWEEP_PREFIX=grid ATTACK_MIN=90 SWEEP_MERGE_HEAD=1
         SWEEP_FINETUNE_FC=1 SWEEP_FINETUNE_ADAM=copy
         "SWEEP_SKIP=*-small-*-dist-*")
 
-guard() {
-    local label
-    label=$(docker image inspect federation_network-slips:latest \
-            --format '{{index .Config.Labels "org.stratosphere.slips.commit"}}')
-    if [ "$label" != "$WANT" ]; then
-        echo "=== $(date '+%F %T') STOP: image $label, want $WANT; block $1 not started" >> "$L"
-        exit 1
-    fi
-}
-
 block() {   # block NAME NOTE ENV...
     local name=$1 note=$2; shift 2
-    guard "$name"
     echo "=== $(date '+%F %T') block $name: $*" >> "$L"
     env "${COMMON[@]}" SWEEP_NOTE="$note" "$@" python3 -u sweep_core.py >> "$L" 2>&1
     local rc=$?
@@ -39,7 +27,7 @@ block() {   # block NAME NOTE ENV...
     fi
 }
 
-echo "=== $(date '+%F %T') grid follow-ups on image 9a478c17e (no rebuild), 13 runs" >> "$L"
+echo "=== $(date '+%F %T') grid follow-ups, 13 runs" >> "$L"
 
 TRUST="Follow-up (2026-11-16): small trust cells, r1. With one peer trust_weighted is not the same merge as avg (own weight 1/(1+w), w = 1 - score*confidence was 0.2-0.98 in every grid trust run, never 1), so the grid's *-small-*-trust-* skip rested on a wrong premise. Same image and settings as the grid."
 block F1-small-rlh-trust "$TRUST" SWEEP_TOPOLOGIES=small SWEEP_MODELS=rlh SWEEP_LRS=0.05 \

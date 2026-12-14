@@ -110,10 +110,11 @@ environment variables, listed in the docstring of `sweep_core.py`; the
 docstring opens with an older sweep design, the variables below it are
 current.
 
-The shell scripts below set those variables for one block of runs each, and
-refuse to start when the Slips image is not the expected commit:
+The shell scripts below set those variables for one block of runs each. They
+run on whatever Slips image is built; the table gives the commit each block
+ran on in the thesis:
 
-| Launcher | Runs | Slips image |
+| Launcher | Runs | Slips commit |
 |---|---|---|
 | `experiments/grid/chain.sh` | 6 | `9a478c17e` |
 | `experiments/grid/full_chain.sh` | 9 | `9a478c17e` |
@@ -124,13 +125,10 @@ refuse to start when the Slips image is not the expected commit:
 
 Things to know when repeating them:
 
-- `chain.sh` builds the Slips image from the current head of
-  `fl_module_jan_rebased`, which was `9a478c17e` on the day it ran. To repeat
-  its runs, build `9a478c17e` explicitly (`slips_ref` in the topology plugin's
-  build API) and skip its rebuild step.
-- `blocking.sh` checks for `bcb63ba43`, the branch head when it ran. The
-  head now has a docs-only commit on top (`6a6802fd4`, same code), so build
-  `bcb63ba43` explicitly as well.
+- `chain.sh` first rebuilds the Slips image from the head of
+  `fl_module_jan_rebased`; the other launchers use the image already built.
+- `blocking.sh` checks that the image has the topology plugin's blocking
+  switch and stops if not.
 - The small and medium RLH+LReLU runs ran in parallel, on two runner
   containers (`RUNNER_API` pointed the small lane at the second one).
   `experiments/grid/hackerlab_watch.py` ran alongside: the topology plugin
